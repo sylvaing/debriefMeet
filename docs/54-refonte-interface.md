@@ -490,3 +490,149 @@ chantier 6.
 **Blocages / non fait** : rien de bloquant. Non vérifié : un vrai raccourci bureau
 `--toggle` sur une instance en cours (le chemin IPC est testé au niveau de la fonction
 appelée par le serveur, pas de bout en bout entre deux processus).
+
+### Chantier 2 — Liste + panneau de détail (2026-11-28)
+
+**Livré** (§4.1 à §4.4, §4.7, §6) :
+- **Barre du haut** (`ui/barre_haut.py`, nouveau) : logo + « debriefMeet » + version
+  (+ pastille « Sur cet ordinateur » en mode local), emplacement du badge de mise à jour
+  (widget et câblage `majBadge` inchangés, refonte au chantier 7), recherche (loupe,
+  260 px), bouton principal « Démarrer une réunion » → « Arrêter  HH:MM:SS » rouge
+  (`BoutonEnregistrement`, retour visuel immédiat au clic repris de l'ancienne
+  `CaptureActionBar`), engrenage bordé. Dans les Préférences la barre devient
+  « ‹ Réunions » + « Préférences ». **Plus d'onglets.** `FenetrePrincipale` porte
+  désormais `definir_etat_enregistrement` (le `RecordingController` la vise) et le
+  **logo porte l'`EtatVisuel`** (rouge, orange…) à la place de l'ancienne icône d'état
+  isolée à droite.
+- **Volet gauche** (`ui/liste_reunions.py`, nouveau) : puces Toutes / Sans CR / Non
+  associées avec compteurs, aide « ⌘-clic ou ⇧-clic… » (« Ctrl-clic » hors macOS),
+  groupes *Maintenant* (ligne en cours) / *Cette semaine* / *Semaine dernière* /
+  « Plus tôt en <mois> » / un groupe par mois (`ui/dates_fr.py`, noms français écrits
+  en dur, pas la locale). Lignes **sans bouton** peintes par `DelegueLigneReunion` :
+  icône réunion ou icône du job teintée `C.JOB` (comportement du 2026-08-24 conservé),
+  titre, `date · durée`, petite icône calendrier si associée, pastille. L'en-tête de
+  groupe est peint **dans** la première ligne du groupe (pas de ligne fantôme dans le
+  modèle : sélection, index du proxy et raccourcis restent ceux des réunions) ; un clic
+  sur cette zone ne sélectionne rien. Raccourcis Suppr (+ ⌫ sur macOS), ⌘T/Ctrl+T, F2
+  en `WidgetShortcut` sur la liste.
+- **États** (`ui/status_pill.py` réduit à la table état → libellé/couleurs) : Audio
+  seul, Transcrit, CR disponible, **CR en cours**, **Transcription…** (la pastille suit
+  le job de la réunion, `CaptureModel.etat_affiche`), En cours. `LOCUTEURS` disparaît
+  (des locuteurs identifiés restent « Transcrit »). Tokens ajoutés au thème :
+  `SUCCESS_INK`, `JOB_INK`/`JOB_BG`, `REC_BOUTON`, `REC_HALO`, `DANGER_BORDER`,
+  `BORDER_CONTROL`.
+- **Panneau de détail** (`ui/panneau_reunion.py`, nouveau) : titre + crayon, date
+  longue + durée (mono), participants cochés de l'événement associé (8 puces + « +N »,
+  « Modifier ») ou bouton pointillé « Associer à un événement BlueMind · N
+  correspond(ent) » qui ouvre la **feuille d'association existante** ; barre d'actions ;
+  onglets Compte-rendu / Transcription avec « Régénérer… » (onglet CR, CR présent, clé
+  Mistral) et « Ouvrir dans l'éditeur » ; aperçu défilant (CR rendu par
+  `markdown_html.convertir`, transcription en texte sans H1 ni `<!-- duree_s -->`, la
+  version diarizée si elle existe) ; états vides aux textes de la maquette ; toast vert
+  après une copie ou un renommage. Le panneau n'exécute rien : il émet une **clé
+  d'action** que `ReunionView._sur_action` exécute.
+- **« Quel état → quelles actions »** = fonction pure `ui/actions_reunion.barre_actions`
+  (`ContexteActions` → `BarreActions` : action principale + variantes de la flèche,
+  indicateur « … en cours », Copier la transcription, bouton locuteurs, menu ⋯), testée
+  exhaustivement contre les deux tableaux de §4.3 (`tests/test_actions_reunion.py`).
+  « Générer le CR » (et « Transcrire » / « Retranscrire ») **sans clé Mistral ouvre
+  l'assistant Mistral**, jamais un bouton grisé ; « Identifier les locuteurs » sans
+  modèle ouvre l'assistant Locuteurs. Menus (`ui/menu_panneau.py`) : libellé à gauche,
+  note ou raccourci mono à droite, rouge si destructif ; chaque ligne est une vraie
+  `QAction` (les tests la déclenchent).
+- **Sélection multiple** (`ui/panneau_selection.py`) : « N réunions sélectionnées »,
+  durée cumulée, liste titre / date · état, *Supprimer l'audio (garde le texte)*,
+  *Supprimer les N réunions*, *Tout désélectionner*, mention « une réunion à la fois ».
+  `BulkActionBar` supprimée.
+- **Renommer en place** : crayon ou F2 → champ + ✓ / ✕, Entrée valide, Échap annule,
+  mention « Le dossier de la réunion est renommé aussi… » ; `CaptureModel.renommer` →
+  `definir_titre` + `core/fichiers.renommer_dossier_reunion`, puis la sélection suit le
+  nouveau dossier. Refusé sur la réunion en cours d'enregistrement (`_chemin_actif`).
+- **Retirés** : `actions_delegate.py`, `actions_menu.py`, `bulk_action_bar.py`,
+  `bluemind_details.py` (participants dans l'en-tête), `calendrier_delegate.py`,
+  `icon_delegate.py`, `texte_delegate.py`, `survol_ligne.py`, `fond_ligne.py`,
+  `capture_action_bar.py`, `pulsing_dot.py` (tous sans autre client que la table des
+  réunions), `NB_BOUTONS_REUNION`/`NB_FLECHES_REUNION` et leurs tests de largeur, les
+  colonnes calendrier/actions du modèle, l'édition en cellule du titre.
+- **Invariants tenus et testés** : `ReunionView.recharger()` reste le point unique ET
+  rafraîchit le panneau (test : un CR vu par le watcher change l'action principale sans
+  re-clic) ; il **restaure la sélection** après le `modelReset` (une réunion renommée
+  entre-temps est retrouvée par `resoudre_chemin_reunion`) ; `definir_job_en_cours` /
+  `definir_chemin_actif` et l'exclusion de la réunion active inchangés ; garde-fou
+  anti-réentrance du flux CR inchangé ; `PAIRES_FIN` non touché ; tous les raccourcis en
+  `WidgetShortcut`.
+- `scripts/rendu_refonte.py --chantier 2` : 18 rendus (chaque état, mode local,
+  sélection multiple, renommage, filtre, enregistrement, Préférences, 6 menus) avec les
+  titres et pseudonymes de la maquette.
+
+**Tests** : 1871 passed → **1887 passed**, 0 échec, 6 deselected (`not integration`,
+segfault de teardown préexistant après le rapport). Portés sur le panneau (tests
+d'effet : clic réel sur le bouton / déclenchement de la vraie `QAction` du menu) :
+copier brut / mis en forme / Markdown / texte brut / fichier, copier le CR, générer
+avec le prompt actif et avec un prompt ponctuel (prompt actif inchangé), confirmation
+de remplacement via « Régénérer… », ⌘T (inchangé), supprimer, supprimer l'audio,
+ouvrir le dossier, ouvrir dans l'éditeur, association proposée avant le CR depuis le
+bouton du panneau, assistant Mistral sans clé, assistant Locuteurs sans modèle.
+Nouveaux : `test_actions_reunion.py`, `test_barre_haut.py` (remplace
+`test_capture_action_bar.py`), `test_liste_reunions.py`, `test_dates_fr.py` ;
+supprimés avec leurs modules : `test_actions_delegate.py`, `test_actions_menu.py`,
+`test_bluemind_details.py`, `test_pulsing_dot.py`.
+
+**Décisions prises à revoir** :
+- **Dialogues de succès conservés** (« CR généré — Ouvrir », « Transcription terminée —
+  Ouvrir ») alors que le panneau montre désormais le résultat : redondants, mais le
+  périmètre disait de garder les dialogues ; à trancher avec le chantier 3.
+- **Un seul job à la fois rend l'action principale inactive partout** (infobulle « Une
+  tâche est déjà en cours ») ; la maquette montre « Générer le CR » actif pendant le CR
+  d'une autre réunion, mais le gestionnaire le refuserait. Copier un CR reste possible.
+- **« Copier la transcription » visible pendant « CR en cours »** (comme la maquette, si
+  la transcription existe), alors que le tableau §4.3 ne liste que 📁 ⋯.
+- **Puce « Non associées » masquée sans BlueMind** (toutes le seraient).
+- **Première ouverture : la réunion la plus récente est sélectionnée** ; ensuite la
+  sélection est restaurée à chaque rechargement ; si elle a disparu (suppression), le
+  panneau affiche « Sélectionnez une réunion… » (message provisoire, chantier 9).
+- **Mode distant : aucun bouton locuteurs**, même si un `locuteurs.md` d'un passage en
+  local existe (le nommage n'est plus atteignable en distant).
+- **« Nommés »** = plus aucune étiquette générique (`Présent N`, `Distant N`,
+  `Locuteur N`) dans `locuteurs.md` ; le mapping du sidecar n'est pas consulté (il
+  n'existe pas sans association).
+- **Transcrire** : local → moteur local s'il est lançable, sinon Mistral ; distant sans
+  clé → assistant Mistral.
+- **« Texte brut »** du CR = le HTML de `convertir` rendu puis `toPlainText()` ;
+  « Markdown » = le fichier tel quel (l'ancienne « Copier le CR »).
+- **📁 ouvre le dossier** (plus « révéler le fichier »).
+- **Barre des Préférences sans « Enregistré automatiquement »** : la barre du bas des
+  Préférences le dit déjà, jusqu'au chantier 4.
+- Libellés inventés (absents de la maquette) : toasts « CR copié en texte brut », « CR
+  copié en Markdown », « Fichier copié » ; note « pièce jointe, Explorateur / gestionnaire
+  de fichiers » hors macOS ; texte vide local « « Transcrire » la lance sur cet
+  ordinateur… » ; infobulle de job « Identification des locuteurs en cours… ».
+- **Un seul commit fonctionnel** au lieu de 5 : barre, liste, panneau, sélection et
+  renommage partagent `ReunionView` et ses tests ; des états intermédiaires verts
+  auraient demandé de maintenir l'ancienne table en parallèle.
+- `MachineEtats.erreur` (sans émetteur depuis le chantier 1) toujours là.
+
+**Écarts à la maquette** (rendus `.maquette-refonte/rendus/chantier-2/`, comparés à
+`Main`, `MainLocal`, `SelectionMultiple`, `Renommer`, `JobsEnCours`) :
+- Icône de ligne pendant un job : celle **du job** (`file-text`, `notebook`, `users`)
+  teintée `C.JOB`, comme la spec le demande — la maquette dessine une flèche circulaire
+  ambre pour tous les jobs.
+- Pas de pied de liste « 42 réunions au total — défilement continu » (note de maquette).
+- La pastille « Transcrit » d'une ligne sélectionnée se confond avec le fond de
+  sélection (même `ACCENT_SOFT`) — identique à la maquette, gardé.
+- Le bouton « Associer… » n'apparaît qu'avec au moins un événement correspondant ; le
+  cas « aucun événement » est la nouvelle feuille (chantier 5).
+- Listes du CR : puces et retraits de `convertir` (rendu Qt), un peu plus profonds que
+  la maquette.
+- Fond gris et barres de défilement du contenu des Préférences au rendu offscreen :
+  **préexistants** (vérifié sur le commit de base), chantier 4.
+
+**Blocages / non fait** : rien de bloquant. **Non vérifié** : la fenêtre réellement
+affichée (tous les rendus sont offscreen ; les menus ne sont testés que construits et
+déclenchés, jamais ouverts par `exec()`), le survol, le style natif macOS/Windows et
+Fusion (Linux), le clic souris réel sur une ligne de la liste (les clics simulés ne
+sélectionnent pas sur une vue jamais montrée — on teste la zone d'en-tête écartée et la
+sélection par le modèle), une vraie association BlueMind (dialogue simulé). Hors
+périmètre comme prévu : erreurs dans le panneau (3), Préférences (4), feuille
+d'association (5), tray (6), mise à jour (7), bandeau chrono + vu-mètres (8), états
+vides de la liste (9).
