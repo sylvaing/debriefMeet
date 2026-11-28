@@ -2,7 +2,8 @@
 
 > Spécifiée le 2026-11-28 à partir d'une maquette interactive (22 écrans) :
 > <https://claude.ai/artifact/WZJP3YaasT4XyH1fMSnf2n> (privée, à partager depuis la page).
-> Statut : **spec, rien n'est implémenté**. La maquette fait foi pour l'aspect ; ce
+> Statut : **implémentée le 2026-11-28 sur la branche `docs/refonte-interface`**, non fusionnée,
+> non validée manuellement — voir §10 (synthèse en tête, puis journal par chantier). La maquette fait foi pour l'aspect ; ce
 > document fait foi pour le comportement et les règles.
 
 ## 1. Pourquoi
@@ -416,6 +417,70 @@ Maquette : <https://claude.ai/artifact/WZJP3YaasT4XyH1fMSnf2n>. Docs liées : 31
 (lexique), 50 (dialogues, pré-cochage), 51 (copie mise en forme), 53 (mise à jour).
 
 ## 10. Journal d'implémentation
+
+### Synthèse — à revoir par Sylvain (2026-11-28)
+
+Les 9 chantiers sont implémentés sur `docs/refonte-interface` (ordre réel : 1, 2, puis 3/4/5/6/7/8/9
+en partie en parallèle et fusionnés), suivis de 3 revues indépendantes (conformité maquette/spec,
+correction du code, Préférences) et de 26 corrections (sous-section « Corrections après revue »).
+Suite : 1910 passed avant la refonte → **≈ 2174 passed, 0 échec** (`-m "not integration"`).
+Tout a été rendu **offscreen** et comparé à la maquette ; **rien n'a été vu en vrai** sur macOS,
+Windows ou GNOME, ni avec un vrai micro, un vrai serveur BlueMind ou un vrai échec Mistral.
+
+**Points ouverts de la spec (§8) tranchés provisoirement** :
+- Journalisation : `logs_actifs` forcé vrai au point d'usage (`__main__`), la case « Journal
+  détaillé » ne pilote que `logs_debug` (sinon l'export du diagnostic était vide sur macOS).
+- État *Échec* : **mémoire de session** seulement (perdu au redémarrage), clé = préfixe horodaté
+  (`identite_reunion`, survit au renommage). Idem pour les pastilles du tray.
+- Dialogue « Quitter pendant un enregistrement » : **implémenté** (tray › Quitter et Préférences ›
+  Redémarrer maintenant, `ui/sortie.py`). ⚠️ **⌘Q / menu application macOS non interceptés** :
+  ils quittent sans demander, finalisation de la réunion non vérifiée dans ce cas.
+- Vu-mètres : mesure ajoutée **côté consommateur** (`echantillons_recents` lit la fin du tampon
+  sans prendre le verrou du callback, `core/niveaux.py`, QTimer UI ~12 Hz) ; micro mesuré
+  **avant** l'AEC ; échelle −60/−6 dBFS calibrée à l'œil sur des sinus.
+- Libellés du webmail BlueMind : **supposés** (« Préférences › Mon compte », « Clés API »,
+  « Créer une clé ») dans `bluemind_etape_{1,2}.svg` — à relever sur un vrai serveur.
+
+**Décisions de comportement à confirmer** (détail dans chaque chantier) :
+1. Un job en cours rend l'action principale inactive sur **toutes** les réunions (le gestionnaire
+   refuserait un 2ᵉ job) — la maquette laisse « Générer le CR » actif ailleurs.
+2. Plus de dialogue de succès : toast si la réunion terminée est affichée, sinon **notification
+   système** « Compte-rendu prêt » / « Transcription terminée » + pastille bleue du tray.
+3. Titre **non éditable pendant l'enregistrement** (aucun mécanisme n'applique un titre à
+   l'arrêt) ; « Modifier » les participants inactif pendant l'enregistrement.
+4. Ligne « En cours » et panneau : titre unique « Réunion du … ».
+5. Association avant CR : la feuille s'affiche **même sans événement** (clic de plus pour une
+   réunion imprévue — réversible en une ligne) ; fenêtre de recherche ±45 min arrondie à l'heure ;
+   rien n'est pré-choisi si aucun événement ne chevauche.
+6. **Pré-cochage des participants inchangé** (docs/50) : sous le seuil de 8, les invités qui ont
+   **refusé** ou n'ont pas répondu sont cochés — la maquette les décoche. Risque « participant
+   inventé » : à trancher.
+7. Mise à jour : « À la fermeture » n'installe qu'au Quitter normal, **sans relancer l'app**
+   (sauf si un redémarrage est aussi demandé) ; téléchargement prêt sans choix = rien
+   d'installé, re-téléchargé au lancement suivant ; notes de version = lien (le manifeste ne
+   porte que l'URL).
+8. Premier lancement : une clé n'est **jamais enregistrée sans test réussi** ; « Commencer »
+   inactif sans clé ; nouveau lien « Configurer plus tard » (= Échap : distant sans clé) ; le lien
+   local bascule sans confirmation.
+9. Adresse BlueMind : le chemin d'une page du webmail est remplacé par `/api` ; un chemin
+   contenant déjà `api` est conservé (BlueMind derrière un préfixe : saisir avec `/api`).
+10. Filtre actif + réunion regardée qui en sort (CR terminé sous « Sans CR ») : retour à
+    « Toutes ». Puce « Non associées » masquée sans BlueMind.
+11. Tray : pas de flash sur un échec (pastille rouge persistante) ; action en gras = Démarrer /
+    Arrêter ; pastille plus petite que la maquette (17 % du côté) ; contraste de la pastille sur
+    une barre de menus macOS **sombre** non vérifié.
+12. Raccourci « Démarrer une réunion » grisé sous Linux (« Non disponible sous Linux »).
+13. « Conserver l'audio des réunions » gardé dans le bloc local (absent de la maquette, non
+    listé parmi les réglages retirés).
+
+**Non fait** : interception de ⌘Q ; fuite possible du QThread de test de connexion si l'on
+quitte pendant un test ; notifications à boutons (hors périmètre, §6) ; CLAUDE.md mis à jour
+(prédicat `avec_dictee_journal()` retiré, statut de phase).
+
+**À faire avant fusion** : validation manuelle sur le Mac (enregistrement réel, vu-mètres,
+tray dans la barre de menus claire et sombre, CR Mistral réel, association BlueMind réelle,
+mise à jour « À la fermeture » sur un vrai bundle), puis build Windows/Linux (CI) et un œil sur
+le rendu natif Windows (Fusion/Windows11) et GNOME.
 
 ### Chantier 1 — Retrait Dictée / Journal + migration config v7 (2026-11-28)
 
