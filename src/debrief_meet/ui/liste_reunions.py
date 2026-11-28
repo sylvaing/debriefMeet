@@ -253,6 +253,11 @@ class VueListeReunions(QListView):
         super().__init__(parent)
         self.setObjectName("listeReunions")
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        # Le modèle a plusieurs colonnes et la vue n'en montre qu'une : sans
+        # `SelectRows`, un clic ne sélectionne que la colonne 0, or `selectedRows()`
+        # ne compte une ligne que si TOUTES ses colonnes le sont — le clic ne
+        # sélectionnait alors aucune réunion (panneau vide au test réel du 2026-11-28).
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.setMouseTracking(True)
         self.setUniformItemSizes(False)

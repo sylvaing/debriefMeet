@@ -2010,3 +2010,45 @@ def test_flux_cr_reel_annuler_ne_lance_rien(qapp, machine, tmp_path):
     _piloter_feuille(vue, lambda f: f.bouton_annuler.click())
     vue._generer_cr_mistral(md)
     assert g.lances == []
+
+
+# ── Sélection à la SOURIS (test réel du 2026-11-28) ───────────────────────────
+# Les autres tests sélectionnent par programme avec le drapeau `Rows`, qui coche
+# toutes les colonnes : ils ne pouvaient pas voir qu'un vrai clic, lui, ne cochait
+# que la colonne 0 — et `selectedRows()` ignorait alors la ligne (panneau vide).
+
+def _cliquer(vue: ReunionView, row: int, modif=Qt.KeyboardModifier.NoModifier) -> None:
+    from PySide6.QtTest import QTest
+    liste = vue._liste
+    rect = liste.visualRect(vue._proxy.index(row, 0))
+    # Bas de la ligne : la 1ʳᵉ d'un groupe porte l'en-tête en haut (clic ignoré).
+    from PySide6.QtCore import QPoint
+    QTest.mouseClick(liste.viewport(), Qt.MouseButton.LeftButton, modif,
+                     QPoint(rect.center().x(), rect.bottom() - 10))
+
+
+def test_clic_souris_affiche_la_reunion_dans_le_panneau(qapp, machine, tmp_path):
+    for nom in ("2026-01-01_10-00-00", "2026-01-02_10-00-00", "2026-01-03_10-00-00"):
+        _reunion_avec_audio(tmp_path, nom=nom)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    vue.resize(1200, 800)
+    vue.show()
+    qapp.processEvents()
+    _cliquer(vue, 2)
+    qapp.processEvents()
+    assert [c.parent.name for c in vue._chemins_selectionnes()] == ["2026-01-01_10-00-00"]
+    assert vue._pile_detail.currentWidget() is vue._panneau
+
+
+def test_cmd_clic_souris_selectionne_plusieurs_reunions(qapp, machine, tmp_path):
+    for nom in ("2026-01-01_10-00-00", "2026-01-02_10-00-00", "2026-01-03_10-00-00"):
+        _reunion_avec_audio(tmp_path, nom=nom)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    vue.resize(1200, 800)
+    vue.show()
+    qapp.processEvents()
+    _cliquer(vue, 0)
+    _cliquer(vue, 2, Qt.KeyboardModifier.ControlModifier)
+    qapp.processEvents()
+    assert len(vue._chemins_selectionnes()) == 2
+    assert vue._pile_detail.currentWidget() is vue._panneau_selection
