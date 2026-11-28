@@ -21,7 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -53,6 +53,7 @@ from debrief_meet.core.fichiers import (
     identite_reunion,
     pistes_audio_existantes,
     resoudre_chemin_reunion,
+    titre_reunion,
     transcription_en_attente,
 )
 from debrief_meet.core.markdown_html import convertir
@@ -61,7 +62,7 @@ from debrief_meet.platform.interfaces import PressePapiers
 from debrief_meet.ui import actions_reunion as A
 from debrief_meet.ui import dialogues
 from debrief_meet.ui.capture_model import JOB_CR_MISTRAL, CaptureModel
-from debrief_meet.ui.dates_fr import date_longue
+from debrief_meet.ui.dates_fr import date_longue, titre_par_defaut
 from debrief_meet.ui.gestionnaire_diarization import GestionnaireDiarization
 from debrief_meet.ui.generateur_cr_mistral import (
     TACHE_TRANSCRIPTION,
@@ -74,6 +75,7 @@ from debrief_meet.ui.panneau_reunion import (
     DetailReunion,
     PanneauReunion,
 )
+from debrief_meet.ui.panneau_enregistrement import DetailEnregistrement, PanneauEnregistrement
 from debrief_meet.ui.panneau_selection import ElementSelection, PanneauSelection
 from debrief_meet.ui.status_pill import HistoryState, badge_pour_etat
 from debrief_meet.ui.theme import C
@@ -94,7 +96,7 @@ _RACCOURCI_SUPPRIMER_LISIBLE = "⌫" if sys.platform == "darwin" else QKeySequen
 # reste une, les locuteurs sont « détectés », pas encore nommés. « Moi » est un vrai nom.
 _MOTIF_LOCUTEUR_GENERIQUE = re.compile(r"^(Présent|Distant|Locuteur)\s+\d+$")
 
-_PAGE_VIDE, _PAGE_DETAIL, _PAGE_SELECTION = range(3)
+_PAGE_VIDE, _PAGE_DETAIL, _PAGE_SELECTION, _PAGE_ENREGISTREMENT = range(4)
 
 # « Ouvrir la console Mistral ↗ » d'un 402 : la même console que l'assistant.
 URL_CONSOLE_MISTRAL = "https://console.mistral.ai"
@@ -177,6 +179,12 @@ class ReunionView(QWidget):
         self._en_rechargement = False
         self._premier_chargement = True
         self._chemin_actif: Path | None = None
+        # Enregistrement en cours (docs/54 §4.5) : titre explicite de la réunion active
+        # (lu une fois à `definir_reunion_active`, pas à chaque seconde du chrono) et
+        # dernier chrono reçu.
+        self._titre_actif: str | None = None
+        self._secondes_enr = 0
+        self._enregistrement = False
         # Ce que chaque gestionnaire a lancé (tâche, prompt ponctuel), noté à `demarre` :
         # à l'échec, son `_type_job` est déjà remis à None, or « Réessayer » doit savoir
         # quoi relancer.
@@ -225,6 +233,9 @@ class ReunionView(QWidget):
         self._panneau_selection.supprimer.connect(lambda: self._tout_supprimer(None))
         self._panneau_selection.deselectionner.connect(self._liste.clearSelection)
         self._pile_detail.addWidget(self._panneau_selection)
+        self._panneau_enr = PanneauEnregistrement(self)
+        self._panneau_enr.arret_demande.connect(self._arreter_enregistrement)
+        self._pile_detail.addWidget(self._panneau_enr)
         layout.addWidget(self._pile_detail, 1)
 
         self._liste.selectionModel().selectionChanged.connect(self._sur_selection_change)
@@ -253,7 +264,67 @@ class ReunionView(QWidget):
     # ── Machine à états (RecordingController, via la fenêtre) ───────────────────
 
     def definir_etat_enregistrement(self, mode_actif: Mode, secondes: int) -> None:
-        self._modele.definir_ligne_en_cours(mode_actif is Mode.REUNION, secondes)
+        """Chaque seconde pendant l'enregistrement (`RecordingController`) : ligne
+        « En cours » en tête, **sélectionnée au démarrage** (docs/54 §4.5), chrono du
+        panneau d'enregistrement."""
+        actif = mode_actif is Mode.REUNION
+        demarrage = actif and not self._enregistrement
+        self._enregistrement = actif
+        self._secondes_enr = secondes if actif else 0
+        self._modele.definir_ligne_en_cours(actif, secondes, self._titre_actif if actif else None)
+        if actif:
+            self._panneau_enr.definir_secondes(secondes)
+            if demarrage:
+                self._panneau_enr.reinitialiser_niveaux()
+                self._selectionner_lignes([0])
+        else:
+            self._panneau_enr.reinitialiser_niveaux()
+
+    def definir_source_niveaux(self, source) -> None:
+        """Source des vu-mètres (`OrchestrateurReunion.niveaux`, câblée par `__main__`
+        via la fenêtre) : lue par le panneau d'enregistrement, ~12 Hz, thread UI."""
+        self._panneau_enr.definir_source_niveaux(source)
+
+    def _en_cours_selectionnee(self) -> bool:
+        """La ligne « En cours » fait-elle partie de la sélection ?"""
+        for proxy_idx in self._liste.selectionModel().selectedRows():
+            ligne = self._modele.info_ligne(self._proxy.mapToSource(proxy_idx).row())
+            if ligne is not None and ligne.en_cours:
+                return True
+        return False
+
+    def _arreter_enregistrement(self) -> None:
+        """« Arrêter » du bandeau chrono. Garde : ne bascule que pendant une réunion —
+        un clic tardif (après un arrêt par le tray ou le raccourci) démarrerait sinon
+        un nouvel enregistrement."""
+        if self._machine.mode is Mode.REUNION:
+            self._machine.toggle_reunion()
+        if self._machine.mode is Mode.REUNION:
+            self._panneau_enr.restaurer_bouton()
+
+    def _detail_enregistrement(self) -> DetailEnregistrement:
+        chemin = self._chemin_actif
+        debut = date_heure_reunion(chemin) if chemin is not None else None
+        if debut is None:
+            debut = datetime.now() - timedelta(seconds=self._secondes_enr)
+        titre = self._titre_actif or (titre_par_defaut(debut) if chemin is not None
+                                      else "Réunion en cours")
+        participants: tuple[str, ...] = ()
+        associe = False
+        if chemin is not None and bluemind_association.existe(chemin):
+            asso = bluemind_association.lire(chemin)
+            if asso is not None:
+                associe = True
+                participants = tuple(i.nom for i in asso.invites if i.coche and i.nom)
+        # Ce que le panneau proposera à l'arrêt : sans transcription en direct (mode
+        # distant, ou local sans « Transcrire pendant l'enregistrement »), la réunion
+        # sort en « Audio seul ».
+        live = (mode_transcription.avec_transcription_locale()
+                and bool(self._config.get("transcription_live")))
+        action = "Générer le CR" if (live or not mode_transcription.avec_transcription_locale()) \
+            else "Transcrire"
+        return DetailEnregistrement(titre=titre, debut=debut, participants=participants,
+                                    associe=associe, action_apres=action)
 
     def definir_recherche(self, texte: str) -> None:
         """Recherche sur le titre (champ de la barre du haut, docs/54 §4.1)."""
@@ -271,22 +342,25 @@ class ReunionView(QWidget):
         (un `modelReset` la vide) et rafraîchit le panneau. Tout passe ici — un
         `self._modele.recharger()` direct laisserait l'icône et le panneau se périmer."""
         selection = self._chemins_selectionnes()
+        en_cours = self._en_cours_selectionnee()
         self._en_rechargement = True
         try:
             self._modele.definir_job_en_cours(*self._job_en_cours())
             self._modele.recharger()
             self._volet.filtres.definir_compteurs(self._modele.lignes())
-            self._restaurer_selection(selection)
+            self._restaurer_selection(selection, en_cours)
         finally:
             self._en_rechargement = False
         self._rafraichir_panneau()
 
-    def _restaurer_selection(self, chemins: list[Path]) -> None:
+    def _restaurer_selection(self, chemins: list[Path], en_cours: bool = False) -> None:
         """Re-sélectionne les réunions d'avant le rechargement. Une réunion renommée
         entre-temps (association, titre — docs/43 §16) est retrouvée par son préfixe
         horodaté. Au premier chargement, la plus récente est sélectionnée : le panneau
         n'est jamais vide quand il y a de quoi montrer."""
         rows = []
+        if en_cours and self._modele.info_ligne(0) is not None and self._modele.info_ligne(0).en_cours:
+            rows.append(0)      # la ligne « En cours » reste sélectionnée (docs/54 §4.5)
         for chemin in chemins:
             row = self._modele.ligne_pour_chemin(chemin)
             if row is None and not chemin.exists():
@@ -351,6 +425,11 @@ class ReunionView(QWidget):
 
     def _rafraichir_panneau(self) -> None:
         chemins = self._chemins_selectionnes()
+        if not chemins and self._en_cours_selectionnee():
+            self._panneau_enr.afficher(self._detail_enregistrement())
+            self._panneau_enr.definir_secondes(self._secondes_enr)
+            self._pile_detail.setCurrentIndex(_PAGE_ENREGISTREMENT)
+            return
         if not chemins:
             self._pile_detail.setCurrentIndex(_PAGE_VIDE)
             return
@@ -1222,7 +1301,14 @@ class ReunionView(QWidget):
     def _sur_mode_change_surveillance(self, mode: Mode) -> None:
         if mode is Mode.IDLE:
             # Fin d'enregistrement : la réunion redevient une ligne normale du listing.
+            # Si l'utilisateur regardait le panneau d'enregistrement, il voit la réunion
+            # qui vient de finir (« Générer le CR », docs/54 §4.5) — sinon on ne touche
+            # pas à ce qu'il a sélectionné entre-temps.
+            suivre = self._en_cours_selectionnee() and not self._chemins_selectionnes()
+            terminee = self._chemin_actif
             self.definir_reunion_active(None)
+            if suivre and terminee is not None:
+                self.selectionner_reunion(resoudre_chemin_reunion(terminee))
 
     def definir_reunion_active(self, chemin: Path | None) -> None:
         """Réunion tout juste démarrée (`OrchestrateurReunion.reunion_demarree`,
@@ -1239,6 +1325,11 @@ class ReunionView(QWidget):
         chemin = Path(str(chemin)) if chemin is not None else None
         self._chemin_actif = chemin
         self._modele.definir_chemin_actif(chemin)
+        # Titre explicite (démarrage pré-associé : dossier né titré, docs/43 §5.2) —
+        # porté par la ligne « En cours » et le panneau d'enregistrement.
+        self._titre_actif = titre_reunion(chemin) if chemin is not None else None
+        if chemin is not None and self._enregistrement:
+            self._modele.definir_ligne_en_cours(True, self._secondes_enr, self._titre_actif)
         if chemin is not None:
             dossier = str(chemin.parent)
             if Path(dossier).exists() and dossier not in self._watcher.directories():

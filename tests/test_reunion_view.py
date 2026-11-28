@@ -909,7 +909,10 @@ def test_reunion_active_pas_de_ligne_en_double(qapp, machine, tmp_path):
     vue.definir_etat_enregistrement(Mode.REUNION, 9)
 
     assert vue._modele.rowCount() == 1              # « en cours » seule, pas de doublon
-    assert vue._modele.data(vue._modele.index(0, 1)) == "Réunion en cours"
+    assert vue._modele.info_ligne(0).en_cours
+    # La ligne « En cours » porte le titre explicite de la réunion active (ici le H1
+    # « brouillon » de la fixture), docs/54 §4.5.
+    assert vue._modele.data(vue._modele.index(0, 1)) == "brouillon"
 
 
 def test_reunion_active_reapparait_a_l_arret(qapp, machine, tmp_path):

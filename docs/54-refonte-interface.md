@@ -959,3 +959,107 @@ l'icône dans la vraie barre de menus macOS (claire et sombre) et dans le bandea
 GNOME, le menu exporté par DBusMenu (visibilité dynamique des entrées, chrono qui
 avance menu ouvert), le clic réel sur « Installer la mise à jour » jusqu'au
 téléchargement. Tout est rendu offscreen (Fusion).
+
+### Chantier 8 — Enregistrement : bandeau chrono et vu-mètres (2026-11-28)
+
+**Livré** (§4.5, artboard `Enregistrement`) :
+- **Ligne « En cours » sélectionnable et sélectionnée au démarrage** (`CaptureModel.flags`
+  : sélectionnable, jamais éditable ; `chemin_a_la_ligne` la tient toujours hors de toute
+  action). Elle porte le **titre explicite** de la réunion active (démarrage pré-associé :
+  le dossier naît titré) et garde « Réunion en cours » sinon. Un rechargement (watcher,
+  association…) conserve sa sélection (`_restaurer_selection(…, en_cours)`).
+- **Panneau d'enregistrement** (`ui/panneau_enregistrement.py`, nouveau, 4ᵉ page de la
+  pile de `ReunionView`) : titre (+ crayon), `date longue · HH:MM:SS`, participants si
+  associée (« — associé automatiquement depuis l'agenda · Modifier »), **bandeau chrono**
+  (point rouge sur halo, chrono mono 44 px, « Enregistrement en cours » / « Micro et son
+  de la visio capturés séparément », « Arrêter » rouge), **deux cartes vu-mètre** « Mon
+  micro » (nom du périphérique à droite) / « Son de la visio » (« Sortie système »), et
+  le rappel en pointillés « L'enregistrement continue, même fenêtre fermée ». Le chrono
+  suit `definir_etat_enregistrement` (RecordingController, 1 s).
+- **« Arrêter » du bandeau** : retour visuel immédiat (« Arrêt… »), puis
+  `machine.toggle_reunion()` **seulement si une réunion tourne** (un clic tardif après
+  un arrêt par le tray ne relance pas un enregistrement). À l'arrêt, si l'utilisateur
+  regardait le panneau d'enregistrement, la réunion qui vient de finir est sélectionnée
+  (le panneau propose alors « Générer le CR ») ; s'il avait sélectionné une autre
+  réunion entre-temps, on n'y touche pas.
+- **Vu-mètres** (`ui/vu_metre.py`, nouveau) : 10 barres de 6 px (6 → 40 px) qui défilent,
+  `C.ACCENT` allumées, `C.VU_ETEINT` éteintes sous le seuil de parole ; montée immédiate,
+  **décroissance douce** (−0,15 par lecture, retour à zéro en < 1 s sans signal) ; une
+  piste non capturée éteint tout et sa carte affiche « Indisponible ». Tokens ajoutés :
+  `REC_BANDEAU_BG`, `VU_ETEINT`.
+- `scripts/rendu_refonte.py --chantier 8` : 3 rendus (associée, non associée, son de
+  la visio indisponible), niveaux différents sur les deux pistes.
+
+**La mesure de niveau (point ouvert §8)** — il n'en existait **aucune** à une cadence
+d'affichage : « Aucun son capté » (`_avertir_si_micro_muet`) est un verdict de fin de
+réunion, et le seul RMS calculé pendant la capture l'est par tranche de 30 s
+(`_capturer_tranche`, thread UI). Ajoutée ainsi, **sans toucher au callback** :
+- `CaptureMicro.echantillons_recents(duree_s)` / `CaptureAudioSysteme.echantillons_recents`
+  (défaut : vide) — implémentés dans les 4 adaptateurs (sounddevice, SCK, WASAPI,
+  moniteur Linux) par une **copie de la fin de `_buffer` (`buf[-64:]`), sans le vider et
+  SANS prendre `_verrou`** : une tranche de liste est atomique en CPython, le producteur
+  (callback PortAudio, threads de lecture) n'attend donc jamais l'interface, et la
+  tranche de 30 s retrouve tout.
+- `core/niveaux.py` (nouveau, pur) : RMS des 100 dernières ms en dBFS, ramené de
+  [−60, −6] dB à [0, 1]. `OrchestrateurReunion.niveaux()` rend un `NiveauxPistes`
+  (micro, système, nom du micro ; `None` par piste absente, `None` au repos).
+- **Consommateur = un `QTimer` du panneau** (80 ms, ~12 Hz, thread UI), actif seulement
+  quand le panneau est **visible** (fenêtre fermée → aucune lecture). Coût : un `numpy`
+  sur ~5 000 échantillons par piste et par lecture.
+- `_callback` de `micro_sounddevice.py` et `_rappel`/`_lire_pcm`/boucles des captures
+  système : **inchangés** (vérifiable au diff). Un test tient le verrou du producteur et
+  exige que la lecture aboutisse quand même (micro + les 3 captures système) — vérifié
+  par régression simulée (lecture sous `with self._verrou` → le test échoue).
+
+**Tests** : 1988 passed → **2010 passed**, 0 échec (`not integration`, segfault de
+teardown préexistant). Nouveau `tests/test_enregistrement.py` (21) : échelle et fenêtre
+de `core/niveaux`, lecture sans verrou ni vidage (4 adaptateurs, le micro alimenté par son
+vrai `_callback`), niveaux de l'orchestrateur par piste et `None` au repos, vu-mètre qui
+reflète un niveau injecté puis revient à zéro, timer actif seulement visible avec
+source, panneau affiché au démarrage (ordre réel des signaux de `__main__`) et conservé
+au rechargement, chrono qui avance, **clic réel sur « Arrêter » qui arrête la machine**
+et remplace le panneau par la réunion (vérifié par régression simulée : sans le
+`connect`, le test échoue), clic tardif sans effet, sélection de l'utilisateur
+respectée à l'arrêt. `test_capture_model` : le test « ni sélection » devient
+« sélectionnable mais sans action » + titre explicite ; `test_reunion_view` : la ligne
+porte le H1 de la fixture.
+
+**Décisions prises, à revoir** :
+- **Titre non éditable pendant l'enregistrement.** Vérifié : aujourd'hui rien ne
+  l'autorise (`CaptureModel.renommer` et `_sur_renommage` refusent la réunion active, la
+  ligne n'était pas sélectionnable) et **aucun mécanisme de titre « appliqué à l'arrêt »
+  n'existe**. Le crayon de la maquette est donc affiché **inactif** (infobulle
+  « Renommage possible à l'arrêt de l'enregistrement »). Un titre différé appliqué à
+  l'arrêt serait faisable (mémoriser, puis `renommer_dossier_reunion` dans le handler
+  IDLE) — non fait, à décider.
+- **« Modifier » (participants) inactif** pendant l'enregistrement : l'association
+  réécrit `transcription.md` (bloc invités) et peut renommer le dossier — même risque
+  WinError 32. Infobulle explicative. Une réunion non associée n'affiche rien (pas
+  d'« Associer… » pendant l'enregistrement, comme la spec).
+- **Micro mesuré brut, avant AEC** (l'AEC tourne par tranche de 30 s) : sans casque, la
+  voix distante fait aussi bouger « Mon micro ».
+- Échelle −60/−6 dBFS, seuil d'allumage 0,12 (≈ −53 dB), décroissance 0,15/lecture :
+  calibrés sur sinus et à l'œil sur les rendus, **pas sur un vrai micro**.
+- Libellés inventés : « Indisponible » (piste absente), « Micro seul — le son de la
+  visio n'est pas capturé » / « Son de la visio seul — micro indisponible » (sous-titre
+  du bandeau quand une piste manque), infobulles du crayon et de « Modifier ». En mode
+  local sans transcription en direct, le rappel dit « Le panneau proposera alors
+  « Transcrire » ».
+
+**Écarts à la maquette** (rendus `.maquette-refonte/rendus/chantier-8/`, comparés à
+`Enregistrement`) :
+- Crayon et « Modifier » **grisés** (inactifs, cf. ci-dessus) ; la maquette les montre
+  actifs.
+- Barres un peu moins « dentelées » que l'illustration : la décroissance douce lisse
+  les chutes brusques (demandée au brief).
+- Bordure en pointillés du rappel : Qt la rend en points fins, la maquette en tirets.
+- La ligne « En cours » dit « depuis HH:MM » de l'horloge moins le chrono (inchangé du
+  chantier 2) ; le panneau prend l'heure du dossier — identiques à la seconde près.
+
+**Blocages / non fait** : rien de bloquant. **Non vérifié** : niveaux réels sur un vrai
+micro et une vraie visio (aucun `make run` avec capture — tests et rendus seulement),
+le coût GIL réel des lectures (raisonné, non mesuré ; à surveiller dans le bilan
+« overflows / trous comblés » du prochain diagnostic), les adaptateurs WASAPI et Linux
+hors tests unitaires (tampons injectés), la fenêtre réellement affichée (offscreen).
+La docstring de `BoutonEnregistrement` (« le bandeau chrono est le chantier 8 ») est
+laissée telle quelle : `ui/barre_haut.py` est touché par le chantier 7 en parallèle.

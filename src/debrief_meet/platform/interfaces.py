@@ -104,6 +104,19 @@ class CaptureMicro(ABC):
         tant que la config ne change pas)."""
         return index_peripherique
 
+    @property
+    def nom_peripherique(self) -> str | None:
+        """Nom du périphérique d'entrée ouvert (vu-mètre « Mon micro », docs/54 §4.5),
+        ou None s'il est inconnu. Défaut : None."""
+        return None
+
+    def echantillons_recents(self, duree_s: float) -> "np.ndarray":
+        """Les ~`duree_s` dernières secondes captées, **sans vider le tampon ni
+        prendre le verrou du producteur** (vu-mètres, `core/niveaux.py`). Lu par le
+        thread UI : ne doit jamais faire attendre le callback audio. Défaut : vide."""
+        import numpy as np
+        return np.zeros(0, dtype=np.float32)
+
     def terminer(self) -> None:
         """Nettoyage en fin d'application. No-op par défaut."""
 
@@ -125,6 +138,12 @@ class CaptureAudioSysteme(ABC):
 
     @abstractmethod
     def recuperer_echantillons(self) -> "np.ndarray": ...
+
+    def echantillons_recents(self, duree_s: float) -> "np.ndarray":
+        """Même contrat que `CaptureMicro.echantillons_recents` : fin du tampon,
+        copiée sans le vider ni prendre de verrou. Défaut : vide."""
+        import numpy as np
+        return np.zeros(0, dtype=np.float32)
 
     def terminer(self) -> None:
         """Nettoyage en fin d'application. No-op par défaut."""

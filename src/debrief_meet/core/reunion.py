@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     import numpy as np
     from debrief_meet.core.aec import ProcesseurAEC
     from debrief_meet.core.config import Config
+    from debrief_meet.core.niveaux import NiveauxPistes
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +154,34 @@ class OrchestrateurReunion(QObject):
             self._demarrer()
         elif mode == Mode.IDLE and self._actif:
             self._arreter()
+
+    def niveaux(self) -> "NiveauxPistes | None":
+        """Niveaux instantanés des deux pistes pour les vu-mètres (docs/54 §4.5), ou
+        None hors enregistrement. Appelé par un `QTimer` du thread UI — jamais par la
+        capture : la lecture copie la fin des tampons sans les vider ni prendre le
+        verrou du producteur (cf. `core/niveaux.py`), donc la tranche de 30 s et le
+        callback audio sont intacts. Le micro est mesuré **brut**, avant AEC (l'AEC
+        tourne par tranche, trop tard pour un vu-mètre)."""
+        if not self._actif:
+            return None
+        from debrief_meet.core.niveaux import FENETRE_NIVEAU_S, NiveauxPistes, niveau_normalise
+
+        def mesurer(source, active: bool) -> float | None:
+            if not active:
+                return None
+            try:
+                return niveau_normalise(source.echantillons_recents(FENETRE_NIVEAU_S))
+            except Exception:       # un vu-mètre ne fait jamais échouer une réunion
+                return 0.0
+
+        try:
+            nom = self._micro.nom_peripherique if self._avec_micro else None
+        except Exception:
+            nom = None
+        return NiveauxPistes(
+            micro=mesurer(self._micro, self._avec_micro),
+            systeme=mesurer(self._systeme, self._avec_systeme),
+            nom_micro=nom)
 
     def definir_evenement_pre_associe(self, evt) -> None:
         """Appelé par l'appelant UI (tray, F3) juste avant `machine.toggle_reunion()`

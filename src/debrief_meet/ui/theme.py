@@ -58,6 +58,10 @@ class C:  # ----- Couleurs (hex) -----
     DANGER_INK = "#7A271A"            # texte d'un bandeau rouge (plus sombre que DANGER)
     # Feuille d'association (docs/54 §4.6) : fond de l'événement choisi (bordé ACCENT).
     CHOIX_BG = "#F5F7FF"
+    # Enregistrement (docs/54 §4.5) : bandeau chrono (fond rosé bordé du halo) et
+    # barres éteintes du vu-mètre (les barres allumées sont en ACCENT).
+    REC_BANDEAU_BG = "#FFF6F5"
+    VU_ETEINT = "#C5CEF5"
     # Icône tray par état d'activité
     TRAY_IDLE = "#3D4351"        # contour monochrome — barre CLAIRE (macOS/Windows)
     # Barre SOMBRE (GNOME : le bandeau supérieur est noir y compris en thème clair,

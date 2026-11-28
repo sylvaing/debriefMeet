@@ -61,6 +61,15 @@ class CaptureAudioSCK(CaptureAudioSysteme):
             self._buffer.clear()
         return audio.reshape(-1, self._ch)
 
+    def echantillons_recents(self, duree_s: float):
+        """Fin du tampon pour les vu-mètres (`core/niveaux.py`), copiée **sans
+        verrou** ni vidage : le thread de lecture n'attend jamais l'interface (une
+        tranche de liste est atomique en CPython)."""
+        from debrief_meet.core.niveaux import BLOCS_MAX_APERCU, fin_de_tampon
+        # PCM entrelacé (`_ch` canaux) : le niveau se lit sur les échantillons bruts.
+        return fin_de_tampon(self._buffer[-BLOCS_MAX_APERCU:],
+                             int(duree_s * self._sr * max(1, self._ch)))
+
     def terminer(self) -> None:
         """Arrêt propre du processus SCK (à appeler à la fermeture de l'app)."""
         self._envoyer_commande("QUIT")

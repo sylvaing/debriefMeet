@@ -635,12 +635,86 @@ def _rendre_chantier_6(sortie: Path, racine: Path) -> list[Path]:
     return rendus
 
 
+def _rendre_chantier_8(sortie: Path, racine: Path) -> list[Path]:
+    """Enregistrement (docs/54 §4.5) : panneau avec bandeau chrono et vu-mètres, fenêtre
+    1280×800, la ligne « En cours » sélectionnée. Trois cas : réunion associée
+    automatiquement (participants), non associée, son de la visio indisponible ; des
+    niveaux différents sur les deux pistes (historique de barres injecté)."""
+    from datetime import date, timedelta
+
+    from debrief_meet.core import mode_transcription
+    from debrief_meet.core.bluemind.association import Association, InviteAssocie, ecrire
+    from debrief_meet.core.fichiers import chemin_reunion, definir_titre
+    from debrief_meet.core.modes import MachineEtats, Mode
+    from debrief_meet.core.niveaux import NiveauxPistes
+    from debrief_meet.ui.fenetre_principale import FenetrePrincipale
+
+    rendus: list[Path] = []
+    app = QApplication.instance()
+    secondes = 23 * 60 + 41
+    # Profils de la maquette (`Enregistrement.dc.html`) : hauteurs de barres en px.
+    profil_micro = [14, 26, 34, 20, 30, 12, 22, 4, 0, 0]
+    profil_visio = [0, 18, 28, 36, 24, 32, 16, 26, 10, 0]
+
+    def niveau_px(px):
+        return 0.0 if px < 8 else (px - 6) / 34
+
+    def cas(sous, titre, participants, profil_m, profil_v, nom, visio=True, micro_nom="Micro MacBook Air"):
+        dossier = racine / sous / "reunions"
+        _peupler_c2(dossier)
+        cfg = _config_demo(racine / sous, mode_transcription.DISTANT)
+        cfg.set("dossier_reunions", str(dossier))
+        mode_transcription.initialiser(cfg)
+        debut = (datetime.now() - timedelta(seconds=secondes)).replace(microsecond=0)
+        md = chemin_reunion(dossier, debut, titre)
+        md.parent.mkdir(parents=True, exist_ok=True)
+        md.write_text(f"# Réunion — {debut:%Y-%m-%d %H:%M}\n\n> brouillon\n", encoding="utf-8")
+        if titre:
+            definir_titre(md, titre)
+        if participants:
+            ecrire(md, Association(
+                event_uid="evt-codir", cal_uid="cal", titre=titre, debut=debut.isoformat(),
+                invites=[InviteAssocie(nom=n, email="", part_status="Accepted",
+                                       organisateur=(i == 0), coche=True)
+                         for i, n in enumerate(participants)]))
+        machine = MachineEtats()
+        fen = FenetrePrincipale(machine, cfg, gestionnaire=_faux_diar(),
+                                bluemind_store=_store_c2(racine / sous),
+                                gestionnaire_cr_mistral=_faux_mistral())
+        fen._reunion_view._modele.definir_aujourdhui(date.today())
+        fen.resize(1280, 800)
+        machine.toggle_reunion()
+        fen.definir_reunion_active(md)
+        fen.definir_etat_enregistrement(Mode.REUNION, secondes)
+        fen._recording_controller._timer.stop()
+        panneau = fen._reunion_view._panneau_enr
+        for pm, pv in zip(profil_m, profil_v):
+            source = NiveauxPistes(micro=niveau_px(pm), systeme=niveau_px(pv) if visio else None,
+                                   nom_micro=micro_nom)
+            panneau.definir_source_niveaux(lambda s=source: s)
+            panneau.lire_niveaux()
+        panneau.definir_source_niveaux(None)
+        app.processEvents()
+        chemin = sortie / f"{nom}.png"
+        fen.grab().save(str(chemin))
+        rendus.append(chemin)
+
+    cas("associee", "Comité de direction", ("Moi", "Alix", "Bastien", "Cyril", "Dario"),
+        profil_micro, profil_visio, "80_enregistrement_associe")
+    cas("libre", None, (), [0, 0, 6, 20, 34, 28, 30, 18, 26, 22], [0] * 10,
+        "81_enregistrement_non_associe")
+    cas("sans_visio", "Point hebdo commerce", (), profil_micro, [0] * 10,
+        "82_enregistrement_sans_visio", visio=False, micro_nom="MacBook Air Microphone")
+    return rendus
+
+
 CHANTIERS = {
     "1": _rendre_chantier_1,
     "2": _rendre_chantier_2,
     "3": _rendre_chantier_3,
     "5": _rendre_chantier_5,
     "6": _rendre_chantier_6,
+    "8": _rendre_chantier_8,
 }
 
 

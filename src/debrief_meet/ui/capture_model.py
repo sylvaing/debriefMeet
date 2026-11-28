@@ -141,13 +141,16 @@ def _construire_ligne_reunion(chemin: Path, aujourdhui: date | None = None) -> _
     )
 
 
-def _construire_ligne_en_cours(secondes: int) -> _LigneReunion:
+def _construire_ligne_en_cours(secondes: int, titre: str | None = None) -> _LigneReunion:
     """Ligne « Réunion en cours » — pas de fichier réel, chemin sentinelle `Path()`
-    jamais déréférencé (aucune action, ligne non sélectionnable, docs/43)."""
+    jamais déréférencé (aucune action, docs/43). Sélectionnable depuis docs/54 §4.5 :
+    la sélectionner affiche le panneau d'enregistrement. `titre` = titre explicite de
+    la réunion (démarrage pré-associé à un événement BlueMind), sinon « Réunion en
+    cours »."""
     debut = datetime.now() - timedelta(seconds=max(0, secondes))
     return _LigneReunion(
         chemin=Path(),
-        titre_affiche="Réunion en cours",
+        titre_affiche=titre or "Réunion en cours",
         titre_brut="",
         date_texte=f"{date_courte(debut)} · depuis {debut:%H:%M}",
         duree_texte=formater_chrono(secondes),
@@ -205,7 +208,9 @@ class CaptureModel(QAbstractTableModel):
     def flags(self, index: QModelIndex) -> Qt.ItemFlag:
         ligne = self._ligne_a_index(index.row()) if index.isValid() else None
         if ligne is not None and ligne.en_cours:
-            return Qt.ItemFlag.ItemIsEnabled  # ni sélectionnable ni éditable
+            # Sélectionnable (panneau d'enregistrement, docs/54 §4.5), jamais éditable ;
+            # `chemin_a_la_ligne` la tient hors de toute action sur les réunions.
+            return Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
         # Pas d'`ItemIsEditable` : le renommage se fait dans le panneau (docs/54 §4.7),
         # jamais par un éditeur de cellule dans la liste.
         return Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
@@ -301,7 +306,8 @@ class CaptureModel(QAbstractTableModel):
 
     # ── Ligne « en cours » ───────────────────────────────────────────────────
 
-    def definir_ligne_en_cours(self, active: bool, secondes: int = 0) -> None:
+    def definir_ligne_en_cours(self, active: bool, secondes: int = 0,
+                               titre: str | None = None) -> None:
         """Insère/retire/actualise la ligne « Réunion en cours » en tête de liste."""
         if not active:
             if self._ligne_en_cours is not None:
@@ -311,10 +317,10 @@ class CaptureModel(QAbstractTableModel):
             return
         if self._ligne_en_cours is None:
             self.beginInsertRows(QModelIndex(), 0, 0)
-            self._ligne_en_cours = _construire_ligne_en_cours(secondes)
+            self._ligne_en_cours = _construire_ligne_en_cours(secondes, titre)
             self.endInsertRows()
         else:
-            self._ligne_en_cours = _construire_ligne_en_cours(secondes)
+            self._ligne_en_cours = _construire_ligne_en_cours(secondes, titre)
             self.dataChanged.emit(self.index(0, 0), self.index(0, self.columnCount() - 1))
 
     # ── Chargement ───────────────────────────────────────────────────────────

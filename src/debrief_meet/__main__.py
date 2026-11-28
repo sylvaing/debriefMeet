@@ -386,6 +386,9 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     # docs/43 §9 — l'historique doit aussi surveiller le sous-dossier de la réunion
     # en cours (tranches ajoutées en direct, watcher racine insuffisant).
     orch_reunion.reunion_demarree.connect(fenetre.definir_reunion_active)
+    # Vu-mètres du panneau d'enregistrement (docs/54 §4.5) : lus par un QTimer de l'UI,
+    # jamais par la capture — cf. `core/niveaux.py`.
+    fenetre.definir_source_niveaux(orch_reunion.niveaux)
 
     # Badge toolbar + notification tray + clic → procédure de l'OS (docs/53 §3) ;
     # première vérification 30 s après le démarrage, puis toutes les 24 h.

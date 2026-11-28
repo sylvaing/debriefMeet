@@ -102,6 +102,7 @@ class CaptureMicroSounddevice(CaptureMicro):
         self._verrou = threading.Lock()
         self._stream = None
         self._sr_flux = TAUX_CANONIQUE  # taux natif du flux actuellement ouvert
+        self._nom_peripherique: str | None = None  # vu-mètre « Mon micro » (docs/54 §4.5)
         self._fermer_event = threading.Event()
         self._thread_fermeture: threading.Thread | None = None
         # Continuité ADC (docs/48 §8) : horodatage attendu du prochain bloc, sur
@@ -144,8 +145,28 @@ class CaptureMicroSounddevice(CaptureMicro):
         sr = getattr(stream, "samplerate", None)
         return int(round(sr)) if sr else TAUX_CANONIQUE
 
+    @property
+    def nom_peripherique(self) -> str | None:
+        return self._nom_peripherique
+
+    def echantillons_recents(self, duree_s: float) -> np.ndarray:
+        """Fin du tampon pour les vu-mètres (`core/niveaux.py`) — au taux NATIF du
+        dernier bloc, sans rééchantillonner (un niveau n'en a pas besoin).
+
+        ⚠️ Volontairement **sans `_verrou`** : c'est le verrou du callback PortAudio,
+        et le thread UI ne doit jamais le lui faire attendre (docs/48 §8.4). La tranche
+        `self._buffer[-k:]` est une copie atomique en CPython ; si `recuperer_echantillons`
+        échange la liste au même instant, on lit l'ancienne ou la nouvelle, jamais un
+        état intermédiaire."""
+        from debrief_meet.core.niveaux import BLOCS_MAX_APERCU, fin_de_tampon
+        derniers = self._buffer[-BLOCS_MAX_APERCU:]
+        if not derniers:
+            return np.zeros(0, dtype=np.float32)
+        sr = derniers[-1][1]
+        return fin_de_tampon([bloc for bloc, _sr in derniers], int(duree_s * sr))
+
     @staticmethod
-    def _logger_infos_flux(sd, stream, taux_natif: int) -> None:
+    def _logger_infos_flux(sd, stream, taux_natif: int) -> str | None:
         """E-8 (docs/33 §2.1) : périphérique/host API/taux à chaque (re)démarrage —
         un host API `MME` au lieu de `WASAPI` sur Windows est un indice de latence/
         qualité dégradée, détectable à distance dans un zip diagnostic."""
@@ -160,6 +181,7 @@ class CaptureMicroSounddevice(CaptureMicro):
             "Micro (re)démarré : périphérique=%r host_api=%s taux_natif=%dHz taux_sortie=%dHz",
             nom, host_api, taux_natif, TAUX_CANONIQUE,
         )
+        return None if nom == "inconnu" else str(nom)
 
     def _defaut_host_api_prefere(self, sd) -> int | None:
         """Index du périphérique d'entrée par défaut de l'host API préféré, ou None.
@@ -291,7 +313,7 @@ class CaptureMicroSounddevice(CaptureMicro):
         self._adc_attendu = None  # nouveau flux = nouvelle horloge PortAudio
         self._stream.start()
         self._t_ouverture = time.monotonic()
-        self._logger_infos_flux(sd, self._stream, self._sr_flux)
+        self._nom_peripherique = self._logger_infos_flux(sd, self._stream, self._sr_flux)
 
         # Warm-up : on laisse Core Audio se reconfigurer, puis on
         # vide le buffer pour ne pas capturer le glitch de démarrage.
@@ -332,7 +354,7 @@ class CaptureMicroSounddevice(CaptureMicro):
             self._reinitialiser_suivi_horodatage()
         nouveau.start()
         self._t_ouverture = time.monotonic()
-        self._logger_infos_flux(sd, nouveau, self._sr_flux)
+        self._nom_peripherique = self._logger_infos_flux(sd, nouveau, self._sr_flux)
 
         # Warm-up : ce que le nouveau flux capte ici est du glitch → on le jette
         # en restaurant le buffer à son snapshot d'avant ouverture.

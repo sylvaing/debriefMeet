@@ -327,6 +327,13 @@ class CaptureAudioSystemeMonitor(CaptureAudioSysteme):
     def terminer(self) -> None:
         self.arreter()
 
+    def echantillons_recents(self, duree_s: float) -> np.ndarray:
+        """Fin du tampon pour les vu-mètres (`core/niveaux.py`), copiée **sans
+        verrou** ni vidage : le thread de lecture n'attend jamais l'interface (une
+        tranche de liste est atomique en CPython)."""
+        from debrief_meet.core.niveaux import BLOCS_MAX_APERCU, fin_de_tampon
+        return fin_de_tampon(self._buffer[-BLOCS_MAX_APERCU:], int(duree_s * TAUX))
+
     def recuperer_echantillons(self) -> np.ndarray:
         """Drainage du buffer — mono float32 48 kHz, comme SCK (macOS) et WASAPI."""
         with self._verrou:

@@ -179,6 +179,11 @@ class FenetrePrincipale(QMainWindow):
         self._bouton_enregistrement.definir_etat(mode_actif, secondes)
         self._reunion_view.definir_etat_enregistrement(mode_actif, secondes)
 
+    def definir_source_niveaux(self, source) -> None:
+        """Vu-mètres du panneau d'enregistrement (docs/54 §4.5) : `source()` rend les
+        niveaux des deux pistes (`OrchestrateurReunion.niveaux`), ou None au repos."""
+        self._reunion_view.definir_source_niveaux(source)
+
     # ── Navigation ─────────────────────────────────────────────────────────────
 
     def afficher_reunion(self) -> None:

@@ -189,15 +189,26 @@ def test_ligne_en_cours_retiree_a_l_arret(qapp, tmp_path):
     assert modele.rowCount() == 0
 
 
-def test_ligne_en_cours_n_a_pas_d_actions_ni_de_selection(qapp, tmp_path):
+def test_ligne_en_cours_selectionnable_mais_sans_action(qapp, tmp_path):
+    """Sélectionnable depuis docs/54 §4.5 (elle ouvre le panneau d'enregistrement),
+    mais jamais éditable ni visée par une action : pas de chemin."""
     modele = CaptureModel(tmp_path)
     modele.recharger()
     modele.definir_ligne_en_cours(True, 10)
     idx = modele.index(0, COL_TITRE_REUNION)
-    assert not (modele.flags(idx) & Qt.ItemFlag.ItemIsSelectable)
+    assert modele.flags(idx) & Qt.ItemFlag.ItemIsSelectable
     assert not (modele.flags(idx) & Qt.ItemFlag.ItemIsEditable)
     assert modele.chemin_a_la_ligne(0) is None
     assert modele.info_ligne(0).en_cours is True
+
+
+def test_ligne_en_cours_porte_le_titre_explicite(qapp, tmp_path):
+    modele = CaptureModel(tmp_path)
+    modele.recharger()
+    modele.definir_ligne_en_cours(True, 10, "Comité de direction")
+    assert modele.data(modele.index(0, COL_TITRE_REUNION)) == "Comité de direction"
+    modele.definir_ligne_en_cours(True, 11)
+    assert modele.data(modele.index(0, COL_TITRE_REUNION)) == "Réunion en cours"
 
 
 def test_ligne_en_cours_decale_ligne_pour_chemin(qapp, tmp_path):
