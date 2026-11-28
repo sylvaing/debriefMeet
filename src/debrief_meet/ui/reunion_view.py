@@ -76,7 +76,7 @@ from debrief_meet.ui.panneau_reunion import (
     PanneauReunion,
 )
 from debrief_meet.ui.panneau_enregistrement import DetailEnregistrement, PanneauEnregistrement
-from debrief_meet.ui.panneau_selection import ElementSelection, PanneauSelection
+from debrief_meet.ui.panneau_selection import ElementSelection, PanneauSelection, note_audio_ignore
 from debrief_meet.ui.etats_vides import PanneauPremiereReunion
 from debrief_meet.ui.raccourci_lisible import icone_systeme, raccourci_reunion
 from debrief_meet.ui.status_pill import HistoryState, badge_pour_etat
@@ -461,7 +461,9 @@ class ReunionView(QWidget):
             self._pile_detail.setCurrentIndex(_PAGE_VIDE)
             return
         if len(chemins) > 1:
-            self._panneau_selection.afficher([self._element_selection(c) for c in chemins])
+            self._panneau_selection.afficher(
+                [self._element_selection(c) for c in chemins],
+                audio_supprimable=sum(1 for c in chemins if self._audio_supprimable(c)))
             self._pile_detail.setCurrentIndex(_PAGE_SELECTION)
             return
         ligne = self._ligne(chemins[0])
@@ -1235,11 +1237,28 @@ class ReunionView(QWidget):
 
     # ── Suppressions ────────────────────────────────────────────────────────────
 
+    def _audio_supprimable(self, chemin: Path) -> bool:
+        """« Supprimer l'audio (garde le texte) » n'a de sens que si un texte RESTE :
+        une réunion « Audio seul » perdrait tout (son marqueur n'est pas une
+        transcription), et un job en cours lit justement ces pistes (transcription,
+        locuteurs, CR qui retranscrit faute de texte)."""
+        ligne = self._ligne(chemin)
+        if ligne is None or ligne.en_cours or ligne.en_attente:
+            return False
+        if not pistes_audio_existantes(chemin):
+            return False
+        job = self._job_en_cours()[0]
+        return job is None or identite_reunion(job) != identite_reunion(chemin)
+
     def _supprimer_audio_un(self, chemin: Path | None = None) -> None:
-        # chemin=None → cible la sélection courante (action en masse, §8.6.4).
-        cibles = [c for c in self._cibles(chemin) if pistes_audio_existantes(c)]
+        # chemin=None → cible la sélection courante (action en masse, docs/54 §4.4).
+        selection = self._cibles(chemin)
+        cibles = [c for c in selection if self._audio_supprimable(c)]
+        ignorees = len(selection) - len(cibles)
         if not cibles:
-            dialogues.avertir(self, titre="Audio retenu", description="Aucun audio retenu à supprimer.")
+            dialogues.avertir(self, titre="Audio retenu",
+                              description="Aucun audio à supprimer : il faut une transcription "
+                              "à garder, et aucun traitement en cours.")
             return
         n = len(cibles)
         pistes = [piste for c in cibles for piste in pistes_audio_existantes(c)]
@@ -1254,10 +1273,15 @@ class ReunionView(QWidget):
             description = ("Les transcriptions et les comptes-rendus sont conservés. Sans "
                            "audio, ces réunions ne pourront plus être retranscrites ni leurs "
                            "locuteurs identifiés.")
+        notes = []
+        if mo:
+            notes.append(f"Libère environ {mo} Mo.")
+        if ignorees:
+            notes.append(note_audio_ignore(ignorees))
         confirme = dialogues.confirmer(
             self, titre=titre, description=description,
             label_action="Supprimer l’audio", icone="microphone-slash",
-            note=f"Libère environ {mo} Mo." if mo else "")
+            note=" ".join(notes))
         if not confirme:
             return
         for c in cibles:

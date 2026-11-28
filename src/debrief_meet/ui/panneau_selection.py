@@ -21,6 +21,22 @@ from debrief_meet.ui.dates_fr import duree_cumulee
 from debrief_meet.ui.theme import C
 
 
+#: Infobulle du bouton grisé : aucune réunion de la sélection n'a un audio qu'on puisse
+#: retirer en gardant un texte.
+TOOLTIP_AUDIO_AUCUNE = ("Aucune réunion sélectionnée n'a à la fois une transcription et "
+                        "de l'audio, hors traitement en cours.")
+
+
+def note_audio_ignore(n: int) -> str:
+    """Ce que la confirmation dit des réunions laissées de côté (« Audio seul »,
+    sans audio, traitement en cours) : elles gardent leur audio."""
+    if n == 1:
+        return ("1 réunion est ignorée (sans transcription, sans audio ou en cours de "
+                "traitement) : elle garde son audio.")
+    return (f"{n} réunions sont ignorées (sans transcription, sans audio ou en cours de "
+            "traitement) : elles gardent leur audio.")
+
+
 @dataclass(frozen=True)
 class ElementSelection:
     titre: str
@@ -74,7 +90,8 @@ class PanneauSelection(QWidget):
             f"QPushButton#selectionAudio {{ background: {C.SURFACE}; color: {C.INK900};"
             f" border: 1px solid {C.BORDER_CONTROL}; border-radius: 8px; height: 38px; padding: 0 16px;"
             f" font-size: 14px; font-weight: 500; }}"
-            f"QPushButton#selectionAudio:hover {{ border-color: {C.ACCENT}; }}")
+            f"QPushButton#selectionAudio:hover {{ border-color: {C.ACCENT}; }}"
+            f"QPushButton#selectionAudio:disabled {{ color: {C.INK300}; border-color: {C.BORDER}; }}")
         self.bouton_audio.clicked.connect(self.supprimer_audio)
         boutons.addWidget(self.bouton_audio)
         self.bouton_supprimer = QPushButton(self)
@@ -102,8 +119,14 @@ class PanneauSelection(QWidget):
         racine.addWidget(mention)
         racine.addStretch(1)
 
-    def afficher(self, elements: list[ElementSelection]) -> None:
+    def afficher(self, elements: list[ElementSelection],
+                 audio_supprimable: int | None = None) -> None:
+        """`audio_supprimable` : combien de réunions de la sélection ont un audio
+        retirable en gardant leur texte (None = toutes) — à 0, le bouton est grisé."""
         n = len(elements)
+        possible = audio_supprimable is None or audio_supprimable > 0
+        self.bouton_audio.setEnabled(possible)
+        self.bouton_audio.setToolTip("" if possible else TOOLTIP_AUDIO_AUCUNE)
         self.titre.setText(f"{n} réunions sélectionnées")
         total = sum(e.duree_s or 0 for e in elements)
         self.duree.setText(f"{duree_cumulee(total)} d'enregistrement au total")
