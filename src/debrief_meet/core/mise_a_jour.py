@@ -379,19 +379,36 @@ def installation_possible() -> bool:
 # ── Passage de main à l'installeur (après app.exec()) ─────────────────────────
 
 _fichier_demande: Path | None = None
+_relancer_apres: bool = True
 
 
-def demander(fichier: Path) -> None:
-    """Marque qu'`appliquer()` devra suivre la fermeture en cours."""
-    global _fichier_demande
+def demander(fichier: Path, relancer: bool = True) -> None:
+    """Marque qu'`appliquer()` devra suivre la fermeture en cours.
+
+    `relancer=False` : choix « À la fermeture » (docs/54 §4.13) — l'utilisateur
+    quitte l'app, l'installeur la remplace sans la rouvrir derrière lui.
+    « Redémarrer maintenant » garde `relancer=True` (comportement de docs/53)."""
+    global _fichier_demande, _relancer_apres
     _fichier_demande = Path(fichier)
+    _relancer_apres = bool(relancer)
+
+
+def annuler_demande() -> None:
+    """Retire une demande posée (une version plus récente est arrivée entre-temps)."""
+    global _fichier_demande, _relancer_apres
+    _fichier_demande = None
+    _relancer_apres = True
 
 
 def est_demande() -> bool:
     return _fichier_demande is not None
 
 
-def script_lanceur_windows(pid: int, setup: Path, journal: Path) -> str:
+def relance_demandee() -> bool:
+    return _relancer_apres
+
+
+def script_lanceur_windows(pid: int, setup: Path, journal: Path, relancer: bool = True) -> str:
     """`.cmd` qui attend la mort du process `pid` (libération du mutex
     `debriefMeet-instance` — le contrôle `AppMutex` d'Inno a lieu AVANT `[Code]`, on
     ne peut donc pas attendre côté setup) puis lance le setup en `/SILENT`.
@@ -405,7 +422,11 @@ def script_lanceur_windows(pid: int, setup: Path, journal: Path) -> str:
       est en cours d'exécution » reste un filet de sécurité interactif.
     - `/LOG` explicite dans le cache : sans valeur, Inno écrit dans `%TEMP%` sous un
       nom daté, introuvable pour l'export de diagnostic.
+    - `relancer=False` (« À la fermeture ») : sans `/AUTOUPDATE=1`, l'entrée `[Run]`
+      du `.iss` (`EstMiseAJourAuto`) ne relance pas l'app derrière l'utilisateur qui
+      vient de la quitter.
     """
+    autoupdate = f" /{PARAM_AUTOUPDATE}=1" if relancer else ""
     return (
         "@echo off\r\n"
         "rem Genere par debriefMeet (core/mise_a_jour) - attend la fin du processus\r\n"
@@ -423,11 +444,12 @@ def script_lanceur_windows(pid: int, setup: Path, journal: Path) -> str:
         "ping -n 2 127.0.0.1 >nul\r\n"
         "goto attente\r\n"
         ":lancer\r\n"
-        f'start "" "%SETUP%" /SILENT /{PARAM_AUTOUPDATE}=1 /LOG="%JOURNAL%"\r\n'
+        f'start "" "%SETUP%" /SILENT{autoupdate} /LOG="%JOURNAL%"\r\n'
     )
 
 
-def script_remplacement_macos(pid: int, zip_: Path, app: Path, journal: Path) -> str:
+def script_remplacement_macos(pid: int, zip_: Path, app: Path, journal: Path,
+                              relancer: bool = True) -> str:
     """`/bin/sh` POSIX qui remplace le bundle `app` par celui contenu dans `zip_`,
     après la mort du process `pid`.
 
@@ -443,8 +465,12 @@ def script_remplacement_macos(pid: int, zip_: Path, app: Path, journal: Path) ->
       extrait non plus ⇒ pas d'écran Gatekeeper, et on ne touche pas au bundle signé.
     - Tout échec : l'ancienne app reste (ou revient) en place, le zip est montré
       dans le Finder, l'app est relancée.
+    - `relancer=False` (« À la fermeture ») : aucun `open "$APP"`, ni au succès ni
+      au repli — l'utilisateur a quitté l'app, on ne la rouvre pas derrière lui.
     """
     nom = app.name
+    relance = ('  [ -d "$APP" ] && open "$APP"\n' if relancer
+               else "  : # installation a la fermeture : pas de relance\n")
     return (
         "#!/bin/sh\n"
         "# Genere par debriefMeet (core/mise_a_jour) - remplace le bundle apres la mort du PID.\n"
@@ -454,7 +480,7 @@ def script_remplacement_macos(pid: int, zip_: Path, app: Path, journal: Path) ->
         f"exec >>{shlex.quote(str(journal))} 2>&1\n"
         'echo "--- $(date) debut"\n'
         "relancer_et_sortir() {\n"
-        '  [ -d "$APP" ] && open "$APP"\n'
+        f"{relance}"
         '  exit "$1"\n'
         "}\n"
         "repli() {\n"
@@ -491,6 +517,7 @@ def appliquer() -> None:
     (aboutToQuit exécutés, threads joints) : le process meurt juste après, et le
     script attend sa mort avant d'agir. Ne lève jamais."""
     fichier = _fichier_demande
+    relancer = _relancer_apres
     if fichier is None:
         return
     try:
@@ -500,7 +527,7 @@ def appliquer() -> None:
         pid = os.getpid()
         if sys.platform == "win32":
             script = dossier / "installer.cmd"
-            script.write_text(script_lanceur_windows(pid, fichier, journal), encoding="utf-8")
+            script.write_text(script_lanceur_windows(pid, fichier, journal, relancer), encoding="utf-8")
             # Environnement sans les variables du bootloader PyInstaller : l'app
             # relancée par `[Run]` les hériterait via cmd → setup → debriefMeet.exe.
             env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI_")}
@@ -520,7 +547,8 @@ def appliquer() -> None:
                 logger.error("Mise à jour impossible : exécutable hors d'un bundle .app")
                 return
             script = dossier / "installer.sh"
-            script.write_text(script_remplacement_macos(pid, fichier, app, journal), encoding="utf-8")
+            script.write_text(script_remplacement_macos(pid, fichier, app, journal, relancer),
+                              encoding="utf-8")
             subprocess.Popen(
                 ["/bin/sh", str(script)],
                 start_new_session=True,
@@ -530,7 +558,8 @@ def appliquer() -> None:
         else:
             logger.error("Mise à jour automatique non prise en charge sur %s", sys.platform)
             return
-        logger.info("Installation de la mise à jour programmée : %s", fichier)
+        logger.info("Installation de la mise à jour programmée : %s (%s)", fichier,
+                    "relance" if relancer else "sans relance — à la fermeture")
     except OSError as exc:
         # Jamais bloquant : au pire l'utilisateur installe le fichier téléchargé à la main.
         logger.error("Mise à jour impossible (%s) — installer %s manuellement", exc, fichier)

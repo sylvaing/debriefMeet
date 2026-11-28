@@ -838,12 +838,111 @@ def _rendre_chantier_9(sortie: Path, racine: Path) -> list[Path]:
     return rendus
 
 
+# ── Chantier 7 : mise à jour — badge et popover ─────────────────────────────────
+
+def _rendre_chantier_7(sortie: Path, racine: Path) -> list[Path]:
+    """Badge de la barre dans chaque état et popover ouvert (maquettes `Main` vue
+    `maj` et `MajCas`), fenêtre 1280×800, versions de la maquette (0.5.0 → 0.5.1)."""
+    from datetime import date
+
+    from debrief_meet.core import mise_a_jour, mode_transcription
+    from debrief_meet.core.mise_a_jour import Fichier, Manifeste
+    from debrief_meet.core.modes import MachineEtats, Mode
+    from debrief_meet.core.verificateur_maj import VerificateurMaj
+    from debrief_meet.ui import maj_actions
+    from debrief_meet.ui.fenetre_principale import FenetrePrincipale
+
+    rendus: list[Path] = []
+    app = QApplication.instance()
+    fichier = Fichier(nom="debriefmeet_0.5.1_amd64.deb", url="https://exemple.test/x.deb",
+                      sha256="0" * 64, taille=1)
+    manifeste = Manifeste(version="0.5.1", tag="v0.5.1", date="2026-11-28",
+                          notes_url="https://exemple.test/notes",
+                          fichiers={"windows": fichier, "macos": fichier, "linux": fichier})
+
+    class _Verif(VerificateurMaj):
+        def version_disponible(self): return "0.5.1"
+        def manifeste(self): return manifeste
+        def telecharger_et_installer(self): return "lance"
+        def fichier_pret(self): return racine / "debriefMeet-0.5.1.zip"
+        def est_occupe(self): return False
+
+    class _App:
+        def quit(self): pass
+
+    mise_a_jour.__version__ = "0.5.0"
+    installable = {"oui": True}
+    mise_a_jour.installation_possible = lambda: installable["oui"]
+    linux = {"oui": False}
+    maj_actions.est_linux = lambda: linux["oui"]
+
+    dossier = racine / "reunions"
+    chemins = _peupler_c2(dossier)
+    cfg = _config_demo(racine, mode_transcription.DISTANT)
+    cfg.set("dossier_reunions", str(dossier))
+    mode_transcription.initialiser(cfg)
+    machine = MachineEtats()
+    fen = FenetrePrincipale(machine, cfg, bluemind_store=_store_c2(racine),
+                            gestionnaire_cr_mistral=_faux_mistral())
+    fen._reunion_view._modele.definir_aujourdhui(date(2026, 11, 28))
+    fen._reunion_view.recharger()
+    fen._label_version.setText("0.5.0")
+    fen.resize(1280, 800)
+    fen._reunion_view._selectionner_lignes([fen._reunion_view._modele.ligne_pour_chemin(chemins[0])])
+    verif = _Verif(cfg)
+    ctrl = maj_actions.ControleurMaj(fen, verif, _App(), machine)
+    ctrl.definir_version("0.5.1")
+
+    def capture(nom: str, ouvrir: bool = True) -> None:
+        if ouvrir:
+            ctrl.ouvrir_popover()
+        else:
+            ctrl.popover.fermer()
+        app.processEvents()
+        chemin = sortie / f"{nom}.png"
+        fen.grab().save(str(chemin))
+        rendus.append(chemin)
+        # Gros plan sur la barre et le popover, pour comparer au pixel près.
+        zone = fen.grab(fen.rect().adjusted(380, 0, -260, -(800 - 330)))
+        chemin = sortie / f"{nom}_zoom.png"
+        zone.save(str(chemin))
+        rendus.append(chemin)
+
+    capture("01_disponible_badge", ouvrir=False)
+    capture("02_disponible_popover")
+    ctrl.installer()
+    ctrl.sur_progression(44)
+    capture("03_telechargement_popover")
+    ctrl.sur_telechargement_termine(racine / "debriefMeet-0.5.1.zip")
+    capture("04_pret_popover")
+    ctrl.choisir_a_la_fermeture()
+    capture("05_pret_a_la_fermeture_choisie")
+    capture("05b_pret_badge", ouvrir=False)
+    mise_a_jour.annuler_demande()
+    ctrl.a_la_fermeture = False
+    ctrl.sur_telechargement_echoue("sha256")
+    capture("06_echec_popover")
+    ctrl.definir_version(None)
+    ctrl.definir_version("0.5.1")
+    installable["oui"], linux["oui"] = False, True
+    capture("07_linux_popover")
+    installable["oui"], linux["oui"] = True, False
+    machine.toggle_reunion()
+    fen.definir_etat_enregistrement(Mode.REUNION, 23 * 60 + 41)
+    capture("08_pendant_reunion", ouvrir=False)
+    machine.toggle_reunion()
+    fen.definir_etat_enregistrement(Mode.IDLE, 0)
+    fen._recording_controller._timer.stop()
+    return rendus
+
+
 CHANTIERS = {
     "1": _rendre_chantier_1,
     "2": _rendre_chantier_2,
     "3": _rendre_chantier_3,
     "5": _rendre_chantier_5,
     "6": _rendre_chantier_6,
+    "7": _rendre_chantier_7,
     "8": _rendre_chantier_8,
     "9": _rendre_chantier_9,
 }

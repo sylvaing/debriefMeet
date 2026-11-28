@@ -9,12 +9,11 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QMainWindow,
     QStackedWidget,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -29,7 +28,6 @@ from debrief_meet.platform.interfaces import DemarrageAuto, MoteurTranscription,
 from debrief_meet.ui.barre_haut import BarreHaut
 from debrief_meet.ui.gestionnaire_diarization import GestionnaireDiarization
 from debrief_meet.ui.generateur_cr_mistral import GestionnaireCRMistral
-from debrief_meet.ui.icones import icone_phosphor, icone_svg_teintee
 from debrief_meet.ui.preferences_view import PreferencesView
 from debrief_meet.ui.recording_controller import RecordingController
 from debrief_meet.ui.reunion_view import ReunionView
@@ -57,7 +55,7 @@ _BORDURE_FENETRE = sys.platform.startswith("linux")
 
 
 class FenetrePrincipale(QMainWindow):
-    # Clic sur le badge « Mise à jour X disponible » de la toolbar (docs/53) — câblé
+    # Clic sur le badge de mise à jour de la barre (docs/54 §4.13) — câblé
     # par `ui/maj_actions.brancher`.
     maj_cliquee = Signal()
     # Relais de `ReunionView.reunion_ouverte` (pastilles du tray, docs/54 §4.12).
@@ -165,18 +163,10 @@ class FenetrePrincipale(QMainWindow):
         self._griser_recherche(self._reunion_view._volet.aucune_reunion())
         barre.bouton_enregistrement.demande_bascule.connect(self._machine.toggle_reunion)
 
-        # Badge « Mise à jour X disponible » (docs/53) — caché tant qu'il n'y a rien ;
-        # sa refonte (popover, « À la fermeture ») est le chantier 7 de docs/54.
-        self._badge_maj = QToolButton(barre)
-        self._badge_maj.setObjectName("majBadge")
-        self._badge_maj.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self._badge_maj.setIcon(icone_svg_teintee(icone_phosphor("arrow-circle-up"), C.ACCENT_INK, 14))
-        self._badge_maj.setIconSize(QSize(14, 14))
-        self._badge_maj.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._badge_maj.setToolTip("Une nouvelle version est disponible — cliquer pour l'installer")
-        self._badge_maj.clicked.connect(self.maj_cliquee)
-        self._badge_maj.hide()
-        barre.poser_badge_maj(self._badge_maj)
+        # Badge de mise à jour (docs/54 §4.13) — porté par la barre, piloté par
+        # `ui/maj_actions.ControleurMaj` (états, popover).
+        self.badge_maj = barre.badge_maj
+        self.badge_maj.clicked.connect(self.maj_cliquee)
         return barre
 
     def _griser_recherche(self, aucune_reunion: bool) -> None:
@@ -245,25 +235,10 @@ class FenetrePrincipale(QMainWindow):
             self._bluemind_sur_ouverture()
         super().showEvent(event)
 
-    # ── Mise à jour disponible (badge toolbar, docs/53) ─────────────────────────
-
-    def definir_maj_disponible(self, version: str | None) -> None:
-        """Affiche le badge pour `version`, ou le retire si `None`/vide."""
-        if not version:
-            self._badge_maj.hide()
-            return
-        self._badge_maj.setText(f"Mise à jour {version} disponible")
-        self._badge_maj.setEnabled(True)
-        self._badge_maj.show()
-
-    def definir_maj_progression(self, pct: int) -> None:
-        """Téléchargement en cours : le badge devient une jauge, non cliquable."""
-        self._badge_maj.setText(f"Téléchargement {int(pct)} %")
-        self._badge_maj.setEnabled(False)
-        self._badge_maj.show()
+    # ── Mise à jour (badge de la barre, docs/54 §4.13) ──────────────────────────
 
     def maj_badge_visible(self) -> bool:
-        return not self._badge_maj.isHidden()
+        return not self.badge_maj.isHidden()
 
     # ── État visuel (icône toolbar) ──────────────────────────────────────────────
 
