@@ -226,7 +226,9 @@ def test_aucune_quand_rien_a_installer(verificateur, installable):
     assert verificateur.telecharger_et_installer() == "aucune"
 
 
-def test_telecharge_puis_demande_l_installation(qtbot, verificateur, faux_client, installable, tmp_path):
+def test_telecharge_sans_demander_l_installation(qtbot, verificateur, faux_client, installable, tmp_path):
+    """Depuis docs/54 §4.13, la fin du téléchargement ne programme RIEN : c'est le choix
+    « Redémarrer maintenant » / « À la fermeture » du popover qui pose `demander()`."""
     faux_client.resultat = _manifeste("999.0.0")
     _attendre_verification(qtbot, verificateur)
     pcts = []
@@ -238,7 +240,34 @@ def test_telecharge_puis_demande_l_installation(qtbot, verificateur, faux_client
     assert chemin == tmp_path / "cache" / "debriefMeet-999.0.0.zip"
     assert chemin.read_bytes() == CONTENU
     assert pcts == [50, 100]
-    assert maj.est_demande() and maj._fichier_demande == chemin
+    assert verificateur.fichier_pret() == chemin
+    assert not maj.est_demande(), "rien ne s'installe sans un choix de l'utilisateur"
+
+
+def test_echec_de_la_verification_prealable_signale_l_echec_du_telechargement(
+        qtbot, verificateur, faux_client, installable, config_tmp):
+    """Badge posé depuis la config : le clic vérifie d'abord. Si cette vérification
+    échoue, l'UI doit l'apprendre comme un échec de téléchargement — sinon le badge
+    resterait figé sur « Téléchargement 0 % »."""
+    config_tmp.set("maj_version_disponible", "999.0.0")
+    faux_client.resultat = maj.ErreurReseauMaj("DNS")
+    with qtbot.waitSignal(verificateur.telechargement_echoue, timeout=5000) as b:
+        assert verificateur.telecharger_et_installer() == "verification"
+    assert "DNS" in b.args[0]
+
+
+def test_nouvelle_version_perime_le_fichier_pret(qtbot, verificateur, faux_client, installable):
+    faux_client.resultat = _manifeste("999.0.0")
+    _attendre_verification(qtbot, verificateur)
+    with qtbot.waitSignal(verificateur.telechargement_termine, timeout=5000):
+        verificateur.telecharger_et_installer()
+    assert verificateur.fichier_pret() is not None
+    faux_client.resultat = _manifeste("999.0.0")
+    _attendre_verification(qtbot, verificateur)
+    assert verificateur.fichier_pret() is not None, "même version : le fichier reste prêt"
+    faux_client.resultat = _manifeste("1000.0.0")
+    _attendre_verification(qtbot, verificateur)
+    assert verificateur.fichier_pret() is None
 
 
 def test_telechargement_echoue_signale(qtbot, verificateur, faux_client, installable):

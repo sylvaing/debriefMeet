@@ -387,10 +387,10 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     # en cours (tranches ajoutées en direct, watcher racine insuffisant).
     orch_reunion.reunion_demarree.connect(fenetre.definir_reunion_active)
 
-    # Badge toolbar + notification tray + clic → procédure de l'OS (docs/53 §3) ;
-    # première vérification 30 s après le démarrage, puis toutes les 24 h.
+    # Badge + popover de la barre, notification et entrée du tray (docs/53 §3,
+    # docs/54 §4.13) ; première vérification 30 s après le démarrage, puis toutes les 24 h.
     from debrief_meet.ui import maj_actions
-    maj_actions.brancher(fenetre, tray, verificateur_maj, app)
+    maj_actions.brancher(fenetre, tray, verificateur_maj, app, machine=machine)
     verificateur_maj.demarrer()
 
     echecs_raccourcis = reappliquer_raccourcis()
@@ -453,18 +453,29 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
 
     logger.info("debriefMeet démarré")
     code = app.exec()
+    passer_la_main_apres_exec()
+    sys.exit(code)
 
-    # Relance après changement de mode (docs/45) — APRÈS le retour d'exec() (les
-    # aboutToQuit ont tourné, threads joints) et jamais avant : mutex Windows et
-    # QLocalServer IPC vivent jusqu'à la mort du process, cf. core/redemarrage.
-    # Même règle pour l'installeur de mise à jour (docs/53) : le script lancé attend
-    # la mort de ce process avant d'agir. Les deux demandes sont exclusives.
+
+def passer_la_main_apres_exec() -> str:
+    """Après le retour de `app.exec()` (les aboutToQuit ont tourné, threads joints) et
+    jamais avant : mutex Windows et QLocalServer IPC vivent jusqu'à la mort du
+    process, cf. core/redemarrage.
+
+    - Installeur de mise à jour (docs/53) : demandé par « Redémarrer maintenant » ou,
+      au Quitter normal, par le choix « À la fermeture » (docs/54 §4.13) ; le script
+      lancé attend la mort de ce process avant d'agir.
+    - Relance après changement de mode (docs/45).
+
+    Les deux demandes sont exclusives. Rend ce qui a été lancé ("maj", "relance", "")."""
     from debrief_meet.core import mise_a_jour, redemarrage
     if mise_a_jour.est_demande():
         mise_a_jour.appliquer()
-    elif redemarrage.est_demande():
+        return "maj"
+    if redemarrage.est_demande():
         redemarrage.relancer()
-    sys.exit(code)
+        return "relance"
+    return ""
 
 
 if __name__ == "__main__":

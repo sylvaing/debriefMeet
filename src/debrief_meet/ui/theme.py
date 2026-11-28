@@ -58,6 +58,9 @@ class C:  # ----- Couleurs (hex) -----
     DANGER_INK = "#7A271A"            # texte d'un bandeau rouge (plus sombre que DANGER)
     # Feuille d'association (docs/54 §4.6) : fond de l'événement choisi (bordé ACCENT).
     CHOIX_BG = "#F5F7FF"
+    # Badge de mise à jour (docs/54 §4.13) : contour du badge « disponible » (sur
+    # ACCENT_SOFT) et du badge vert « Redémarrer pour mettre à jour » (sur SUCCESS_BG).
+    ACCENT_BORDER = "#C5CEF5"; SUCCESS_BORDER = "#A6E3C8"
     # Icône tray par état d'activité
     TRAY_IDLE = "#3D4351"        # contour monochrome — barre CLAIRE (macOS/Windows)
     # Barre SOMBRE (GNOME : le bandeau supérieur est noir y compris en thème clair,

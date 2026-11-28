@@ -86,7 +86,10 @@ class VerificateurMaj(QObject):
     verification_terminee = Signal(object)     # str (version disponible) | None (à jour)
     verification_echouee = Signal(str)
     telechargement_progresse = Signal(int)
-    telechargement_termine = Signal(object)    # Path — `mise_a_jour.demander()` déjà posé
+    # Path vérifié (SHA256 + taille). L'installation n'est PAS demandée ici : c'est le
+    # choix de l'utilisateur dans le popover (« Redémarrer maintenant » / « À la
+    # fermeture », docs/54 §4.13) qui pose `mise_a_jour.demander()`.
+    telechargement_termine = Signal(object)
     telechargement_echoue = Signal(str)
 
     def __init__(self, config: "Config", est_occupe: Callable[[], bool] | None = None,
@@ -102,6 +105,8 @@ class VerificateurMaj(QObject):
         self._en_cours = False
         self._manifeste: Manifeste | None = None
         self._installer_apres_verification = False
+        self._fichier_pret: Path | None = None
+        self._version_telechargee = ""
 
     # ── Cycle de vie ─────────────────────────────────────────────────────────
 
@@ -138,6 +143,10 @@ class VerificateurMaj(QObject):
             self._memoriser_disponible("", "")
             return ""
         return version
+
+    def fichier_pret(self) -> Path | None:
+        """Mise à jour téléchargée et vérifiée, en attente du choix de l'utilisateur."""
+        return self._fichier_pret
 
     def notes_url(self) -> str:
         if self._manifeste is not None:
@@ -189,6 +198,9 @@ class VerificateurMaj(QObject):
             version_dispo, notes_url = manifeste.version, manifeste.notes_url
         else:
             self._manifeste = None
+        if self._fichier_pret is not None and version_dispo != self._version_telechargee:
+            # Une version plus récente (ou plus aucune) : le fichier prêt est périmé.
+            self._fichier_pret = None
         deja_connue = str(self._config.get("maj_version_disponible") or "")
         self._memoriser_disponible(version_dispo, notes_url)
         if version_dispo:
@@ -210,11 +222,16 @@ class VerificateurMaj(QObject):
     @Slot(str)
     def _sur_verification_echouee(self, message: str) -> None:
         self._en_cours = False
+        installation_demandee = self._installer_apres_verification
         self._installer_apres_verification = False
         # WARNING : une vérification qui échoue est invisible de l'utilisateur
         # (aucune popup, docs/53) — le log est le seul endroit où elle se voit.
         logger.warning("Vérification de mise à jour échouée : %s", message)
         self.verification_echouee.emit(message)
+        if installation_demandee:
+            # Le clic « Télécharger et installer » attendait cette vérification :
+            # sans ce relais, le badge resterait figé sur « Téléchargement 0 % ».
+            self.telechargement_echoue.emit(message)
 
     def _memoriser_disponible(self, version: str, notes_url: str) -> None:
         if (self._config.get("maj_version_disponible") or "") == version \
@@ -249,6 +266,8 @@ class VerificateurMaj(QObject):
         fichier = self._manifeste.fichier_pour()
         if fichier is None:
             return "manuel"
+        self._version_telechargee = self._manifeste.version
+        self._fichier_pret = None
         worker = _WorkerTelechargement(fichier, mise_a_jour.dossier_telechargements())
         worker.progression.connect(self.telechargement_progresse)
         worker.terminee.connect(self._sur_telechargement_termine)
@@ -262,7 +281,8 @@ class VerificateurMaj(QObject):
         self._en_cours = False
         chemin = Path(str(chemin))
         mise_a_jour.purger(sauf=chemin)
-        mise_a_jour.demander(chemin)
+        self._fichier_pret = chemin
+        logger.info("Mise à jour prête à installer : %s", chemin)
         self.telechargement_termine.emit(chemin)
 
     @Slot(str)

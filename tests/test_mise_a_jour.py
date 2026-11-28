@@ -53,6 +53,7 @@ def _manifeste_dict(version="9.9.9", contenu: bytes = b"binaire", nom="debriefMe
 @pytest.fixture(autouse=True)
 def _drapeau_baisse(monkeypatch):
     monkeypatch.setattr(maj, "_fichier_demande", None)
+    monkeypatch.setattr(maj, "_relancer_apres", True)
 
 
 # ── Manifeste ────────────────────────────────────────────────────────────────
@@ -387,6 +388,23 @@ def test_script_macos_remplace_avec_retour_arriere():
     assert "unzip" not in s
 
 
+def test_script_windows_a_la_fermeture_ne_relance_pas():
+    """« À la fermeture » (docs/54 §4.13) : sans `/AUTOUPDATE=1`, l'entrée `[Run]` du
+    `.iss` ne rouvre pas l'app que l'utilisateur vient de quitter."""
+    s = maj.script_lanceur_windows(4242, Path(r"C:\c\s.exe"), Path(r"C:\c\s.log"), relancer=False)
+    assert 'start "" "%SETUP%" /SILENT /LOG="%JOURNAL%"' in s
+    assert maj.PARAM_AUTOUPDATE not in s
+    assert "goto attente" in s     # attend toujours la mort du process
+
+
+def test_script_macos_a_la_fermeture_ne_relance_pas():
+    s = maj.script_remplacement_macos(4242, Path("/c/x.zip"), Path("/Applications/debriefMeet.app"),
+                                      Path("/c/j.log"), relancer=False)
+    assert 'open "$APP"' not in s
+    assert 'codesign --verify --deep --strict' in s and 'mv "$ANCIEN/debriefMeet.app" "$APP"' in s
+    assert 'open -R "$ZIP"' in s          # le repli montre toujours le zip
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(sys.platform != "darwin", reason="ditto/sh macOS")
 def test_script_macos_execute_reellement(tmp_path):
@@ -470,6 +488,23 @@ def test_appliquer_macos_spawn_sh_detache(monkeypatch, tmp_path):
     assert args[0] == ["/bin/sh", str(tmp_path / "installer.sh")]
     assert kwargs["start_new_session"] is True
     assert "APP=/Applications/debriefMeet.app\n" in (tmp_path / "installer.sh").read_text()
+
+
+@pytest.mark.parametrize("relancer", [True, False])
+def test_appliquer_transmet_le_choix_de_relance(monkeypatch, tmp_path, relancer):
+    monkeypatch.setattr(maj, "dossier_telechargements", lambda: tmp_path)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "executable", "/Applications/debriefMeet.app/Contents/MacOS/debriefMeet")
+    monkeypatch.setattr(maj.subprocess, "Popen", lambda *a, **k: None)
+    maj.demander(tmp_path / "debriefMeet-0.4.0.zip", relancer=relancer)
+    maj.appliquer()
+    assert ('open "$APP"' in (tmp_path / "installer.sh").read_text()) is relancer
+
+
+def test_annuler_demande():
+    maj.demander(Path("/tmp/x.zip"), relancer=False)
+    maj.annuler_demande()
+    assert not maj.est_demande() and maj.relance_demandee()
 
 
 def test_appliquer_macos_hors_bundle_ne_lance_rien(monkeypatch, tmp_path, caplog):

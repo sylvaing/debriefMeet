@@ -2,7 +2,7 @@
 d'action de la page Réunion.
 
 De gauche à droite : logo + « debriefMeet » + version (+ « Sur cet ordinateur » en
-mode local), emplacement du badge de mise à jour (posé par `FenetrePrincipale`),
+mode local), badge de mise à jour (`BadgeMaj`, piloté par `ui/maj_actions`),
 recherche, bouton principal « Démarrer une réunion » / « Arrêter · HH:MM:SS »,
 engrenage. Dans les Préférences, la barre devient « ← Réunions » + titre.
 """
@@ -24,6 +24,7 @@ from debrief_meet import __version__
 from debrief_meet.core.modes import Mode
 from debrief_meet.ui.dates_fr import formater_chrono_long
 from debrief_meet.ui.icones import _ratio_ecran, icone_phosphor, icone_svg_teintee
+from debrief_meet.ui.popover_maj import EtatMaj
 from debrief_meet.ui.theme import C, MONO, SANS
 from debrief_meet.ui.wavemark import wavemark_icon
 
@@ -106,6 +107,66 @@ class BoutonEnregistrement(QPushButton):
         self.definir_etat(*self._dernier_etat)
 
 
+# Badge de mise à jour, par état (docs/54 §4.13, maquette `Main` vue maj + `MajCas`) :
+# (icône Phosphor, contour, fond, encre).
+_STYLES_BADGE = {
+    EtatMaj.DISPONIBLE: ("arrow-circle-up", C.ACCENT_BORDER, C.ACCENT_SOFT, C.ACCENT_INK),
+    EtatMaj.TELECHARGEMENT: ("arrow-circle-up", C.ACCENT_BORDER, C.ACCENT_SOFT, C.ACCENT_INK),
+    EtatMaj.PRET: ("arrow-circle-up", C.SUCCESS_BORDER, C.SUCCESS_BG, C.SUCCESS_INK),
+    EtatMaj.ECHEC: ("warning-circle", C.DANGER_BORDER, C.DANGER_BG, C.DANGER),
+    EtatMaj.REUNION: ("clock-counter-clockwise", C.BORDER, C.SUNKEN, C.INK600),
+}
+
+
+def libelle_badge(etat: EtatMaj, version: str, pct: int = 0) -> str:
+    return {
+        EtatMaj.DISPONIBLE: f"Mise à jour {version}",
+        EtatMaj.TELECHARGEMENT: f"Téléchargement {int(pct)} %",
+        EtatMaj.PRET: "Redémarrer pour mettre à jour",
+        EtatMaj.ECHEC: "Mise à jour impossible",
+        EtatMaj.REUNION: f"{version} après la réunion",
+    }.get(etat, "")
+
+
+class BadgeMaj(QToolButton):
+    """Pastille arrondie de la barre : « Mise à jour X » → « Téléchargement N % » →
+    « Redémarrer pour mettre à jour » (vert) ; rouge « Mise à jour impossible » ;
+    grise et inactive « X après la réunion ». Le clic ouvre le popover (câblé par le
+    contrôleur) ; pendant une réunion le badge est inactif."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("majBadge")
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.setIconSize(QSize(15, 15))
+        self.setFixedHeight(34)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.etat = EtatMaj.CACHE
+        self.hide()
+
+    def definir_etat(self, etat: EtatMaj, version: str = "", pct: int = 0) -> None:
+        self.etat = etat
+        if etat is EtatMaj.CACHE:
+            self.hide()
+            return
+        icone, bord, fond, encre = _STYLES_BADGE[etat]
+        self.setIcon(icone_svg_teintee(icone_phosphor(icone), encre, 15))
+        self.setText(f" {libelle_badge(etat, version, pct)}")
+        self.setStyleSheet(
+            f"QToolButton#majBadge {{ background: {fond}; color: {encre}; border: 1px solid {bord};"
+            f" border-radius: 17px; padding: 0 12px 0 10px; font-size: 13px; font-weight: 600; }}"
+            f"QToolButton#majBadge:disabled {{ color: {encre}; }}")
+        inactif = etat is EtatMaj.REUNION
+        self.setEnabled(not inactif)
+        self.setCursor(Qt.CursorShape.ArrowCursor if inactif else Qt.CursorShape.PointingHandCursor)
+        self.setToolTip({
+            EtatMaj.REUNION: "La mise à jour sera proposée à l'arrêt de la réunion",
+            EtatMaj.ECHEC: "La mise à jour n'a pas pu être installée — cliquer pour les options",
+        }.get(etat, "Mise à jour de debriefMeet — cliquer pour les détails"))
+        self.setAccessibleName(libelle_badge(etat, version, pct))
+        self.show()
+
+
 class BarreHaut(QWidget):
     recherche_change = Signal(str)
     preferences_demandees = Signal()
@@ -154,11 +215,10 @@ class BarreHaut(QWidget):
         marque.addStretch(1)
         lay.addLayout(marque, 1)
 
-        # Emplacement du badge de mise à jour (posé par la fenêtre : sa refonte est
-        # le chantier 7, il garde son widget et son câblage actuels).
-        self._emplacement_maj = QHBoxLayout()
-        self._emplacement_maj.setContentsMargins(0, 0, 0, 0)
-        lay.addLayout(self._emplacement_maj)
+        # Badge de mise à jour (docs/54 §4.13) — caché tant qu'il n'y a rien ; son
+        # état et son popover sont pilotés par `ui/maj_actions.ControleurMaj`.
+        self.badge_maj = BadgeMaj(page)
+        lay.addWidget(self.badge_maj, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.recherche = QLineEdit(page)
         self.recherche.setObjectName("searchField")
@@ -216,9 +276,6 @@ class BarreHaut(QWidget):
         return page
 
     # ── API ──
-    def poser_badge_maj(self, badge: QWidget) -> None:
-        self._emplacement_maj.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
-
     def afficher_preferences(self, oui: bool) -> None:
         self._pile.setCurrentIndex(1 if oui else 0)
 
