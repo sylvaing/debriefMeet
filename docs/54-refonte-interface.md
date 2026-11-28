@@ -746,3 +746,104 @@ réunion PUIS quitte, l'item du menu passe par la question). Régression simulé
 bout en bout dans l'app (toutes les causes sont simulées par leurs types d'exception), le
 dialogue Quitter réellement ouvert depuis le tray natif (testé par appel et par
 `trigger()` de l'action), le rendu natif macOS/Windows (rendus offscreen Fusion).
+
+### Chantier 5 — Association BlueMind : feuille avec attente intégrée et « aucun événement » (2026-11-28)
+
+**Livré** (§4.6) :
+- **Feuille d'association réécrite** (`ui/bluemind_association.py`, même nom de classe
+  `DialogAssociationBluemind`, overlay enfant de la fenêtre comme docs/50, carte de
+  560 px **alignée en haut** — nouvelle option `en_haut` de `CarteFlottante`, pour que la
+  carte ne saute pas quand sa hauteur change). Une carte, trois pages :
+  1. **Attente** — roue `ACCENT` + « Recherche des événements du <jour> dans votre agenda
+     BlueMind… » + Annuler. La feuille déclenche la resynchro (ou rejoint celle qui
+     tourne) à son affichage et passe à la liste à sa fin, en échec ou au bout de 15 s.
+     **`ui/attente_sync_bluemind.py` et son test sont supprimés** (plus aucun appelant) ;
+     leurs cas (non configurée, ne démarre pas, déjà en cours, échec, garde de temps) sont
+     portés dans les tests de la feuille.
+  2. **Liste** — événements de la plage autour de l'enregistrement (début − 45 min →
+     fin + 45 min, arrondie à l'heure), radio + titre + « 14:00 – 15:00 · 6 invités »,
+     l'événement qui **chevauche** (tolérance de `matching`, inchangée) en tête, avec la
+     pastille verte « chevauche l'enregistrement », **pré-choisi** ; case « Renommer la
+     réunion « <titre> » » ; « PARTICIPANTS (n/N) » sur 2 colonnes (nom + statut, adresse
+     en infobulle), « transmis à Mistral pour le CR » ; pré-cochage à seuil
+     `SEUIL_PRECOCHAGE` et bascule Tout cocher/décocher **inchangés**. Titres « Associer à
+     un événement » / « Associer avant de générer le CR ? », boutons « Associer » /
+     « Associer et générer », lien « Générer sans associer » à gauche (avant CR).
+  3. **Aucun événement** — « Aucun événement à cette heure-là » + « Votre agenda BlueMind
+     n'a aucun événement le <jour> entre 13 h et 16 h. », « Voir toute la journée » (lien,
+     élargit à tous les événements du jour) · Annuler · « Générer sans associer » (avant
+     CR seulement). Variantes : « Aucun événement ce jour-là » (journée vide, pas de
+     « Voir toute la journée ») et « Agenda BlueMind injoignable » (sync en échec).
+- **Porte 2** (panneau) : « Associer à un événement BlueMind » visible **dès que BlueMind
+  est configuré, même à 0 correspondance** (sans « · 0 correspond ») ; clic dessus ou sur
+  les participants (changer d'événement) → la feuille, qui s'occupe de « aucun
+  événement » (plus d'`avertir()`). La feuille pré-choisit l'événement **déjà associé**.
+- **Porte 3** (avant le CR, docs/42 §4.1) : même flux, sorties inchangées (Annuler = ni
+  association ni CR ; « Générer sans associer » = CR sans association ; « Associer et
+  générer » = association + renommage, **le job part sur `dlg.chemin_md`**). La
+  resynchro forcée est désormais faite par la feuille (attente intégrée).
+- **Porte 1** (automatique, `IconeTray._evenement_pre_associe`) : non touchée.
+- **Garde « BlueMind configuré »** (`ReunionView._bluemind_configure`) : `__main__`
+  construit la réplique **même sans compte BlueMind** ; c'est désormais
+  `synchro.configuree()` (lu en direct) qui décide d'afficher « Associer… » et de
+  proposer la feuille avant le CR — sans elle, la porte 3 aurait ouvert la feuille avant
+  chaque CR chez quelqu'un qui n'a pas BlueMind.
+- Token `C.CHOIX_BG` (fond de l'événement choisi) ; `dates_fr.jour_long` (« jeudi 26
+  novembre »).
+- `scripts/rendu_refonte.py --chantier 5` : 8 rendus dans
+  `.maquette-refonte/rendus/chantier-5/` (bouton du panneau à 0 et à 1 correspondance,
+  attente, 3 événements hors CR, avant CR, aucun événement avant CR et hors CR, après
+  « Voir toute la journée »).
+
+**Tests** : 1931 passed → **1949 passed**, 0 échec, 6 deselected (`not integration`).
+`tests/test_bluemind_association_dialog.py` réécrit (36 tests d'effet : attente puis
+liste à la fin de la sync / en échec / à la garde de temps, Annuler pendant l'attente,
+chevauchement marqué et pré-choisi, clic sur une ligne, « Voir toute la journée » depuis
+le vide et depuis la liste, événement d'un autre jour exclu, « Générer sans associer »
+depuis le vide et la liste, « Associer et générer » qui écrit le sidecar et renomme,
+compteur, pré-cochage, statuts figés). `test_reunion_view.py` : faux dialogue adapté à la
+nouvelle signature, 3 tests réécrits (sans correspondance → la feuille s'ouvre ; la
+feuille reçoit la synchro ; changer d'événement sans correspondance → la feuille, plus
+d'avertir), + bouton visible à 0 correspondance (vrai clic souris), masqué si BlueMind non
+configuré, CR non proposé si non configuré, sélection qui suit le dossier renommé, et
+**3 tests de bout en bout avec la vraie feuille** pilotée pendant sa boucle imbriquée
+(Associer et générer → job sur le dossier renommé ; Générer sans associer depuis
+« aucun événement » → CR lancé ; Annuler → rien). Régression simulée : faire rendre le
+chemin d'origine au lieu de `dlg.chemin_md` fait échouer 2 tests.
+
+**Décisions prises à revoir** :
+- **Avant le CR, « aucun événement » s'affiche** (spec §4.6) alors qu'avant ce chantier
+  le CR partait sans rien demander : un clic de plus pour chaque réunion impromptue
+  quand BlueMind est configuré. Réversible en une ligne (`_proposer_association_avant_cr`).
+- **Plage de la liste** : début − 45 min / fin + 45 min, arrondie à l'heure (reproduit
+  « entre 13 h et 16 h » de la maquette pour 14:00 + 1 h 12) ; « Voir toute la journée »
+  = 00:00-24:00 du jour de l'enregistrement, journées entières exclues partout.
+- **Rien n'est pré-choisi si rien ne chevauche** (ni l'événement associé) : « Associer »
+  reste inactif jusqu'au clic — la maquette pré-choisit toujours le premier, mais
+  associer par défaut un événement qui ne recouvre pas la réunion serait une erreur
+  silencieuse.
+- **Renommer coché par défaut** seulement si la réunion n'a pas de titre saisi (règle
+  historique, conservée) ; la maquette le coche toujours avant CR.
+- **Sync en échec** : la liste vient de la réplique locale, avec un bandeau ambre
+  « BlueMind n'a pas pu être joint : … elle peut être incomplète » ; vide → « Agenda
+  BlueMind injoignable ». Libellés inventés, comme « Aucun événement ce jour-là ».
+- **Lien « Voir toute la journée » aussi sous la liste** quand le jour a d'autres
+  événements que ceux de la plage (absent de la maquette, qui ne le montre qu'au vide).
+- **Bascule « Tout cocher / Tout décocher » conservée** (docs/50) en lien à côté du
+  compteur ; la maquette ne la dessine pas.
+- **Annuler** pendant l'attente : bouton du gabarit `Dialogues` (« Recherche dans votre
+  agenda… »), la maquette `Main` n'en a pas.
+
+**Écarts à la maquette** (rendus comparés à `Main` vue `association` et `Dialogues`) :
+- Attente : carte **compacte** (roue + texte + Annuler) au lieu d'un voile blanc sur la
+  carte déjà à la taille de la liste — la liste n'existe pas encore pendant l'attente.
+- Coins de carte à 12 px (gabarit existant) au lieu de 14 ; statuts BlueMind réels
+  (accepté, refusé, provisoire, sans réponse, organisateur) au lieu des « externe » de
+  démonstration.
+- Bouton « Associer et générer » inactif peint en `ACCENT_SOFT` (style local : le thème
+  n'a pas de règle `:disabled` pour `#primary`, à factoriser au chantier 4 ou plus tard).
+
+**Blocages / non fait** : rien de bloquant. **Non vérifié** : une vraie resynchro
+BlueMind (synchro simulée), la feuille dans la fenêtre réellement affichée (rendus
+offscreen Fusion ; la roue animée n'est vue qu'en image fixe), la porte 1 automatique
+(code non modifié, couverte par ses tests existants).
