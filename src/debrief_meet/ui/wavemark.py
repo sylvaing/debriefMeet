@@ -53,8 +53,32 @@ def _dessiner(painter: QPainter, hex_color: str, filled: bool) -> None:
         _dessiner_barres(painter, couleur)
 
 
+# Pastille (docs/54 §4.12) : disque dans le coin haut-droit, détouré par un anneau
+# TRANSPARENT plutôt que par un trait de la couleur du fond (maquette `IconeTray`) —
+# la couleur de la barre système n'est pas connue (claire, sombre GNOME, menu macOS
+# sombre), un anneau transparent marche sur toutes.
+# Placée au plus près du coin : plus bas, l'anneau rogne la moitié de la 4ᵉ barre
+# (rendu regardé le 2026-11-28) ; ici il n'en mord que le haut arrondi.
+PASTILLE_CENTRE = (0.83 * _S, 0.17 * _S)
+PASTILLE_RAYON = 0.17 * _S
+PASTILLE_ANNEAU = 0.06 * _S
+
+
+def _dessiner_pastille(painter: QPainter, hex_color: str) -> None:
+    cx, cy = PASTILLE_CENTRE
+    r_ext = PASTILLE_RAYON + PASTILLE_ANNEAU
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+    painter.setBrush(QColor("#000000"))      # sans brosse, Clear n'efface rien
+    painter.drawEllipse(QRectF(cx - r_ext, cy - r_ext, 2 * r_ext, 2 * r_ext))
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+    painter.setBrush(QColor(hex_color))
+    painter.drawEllipse(QRectF(cx - PASTILLE_RAYON, cy - PASTILLE_RAYON,
+                               2 * PASTILLE_RAYON, 2 * PASTILLE_RAYON))
+
+
 def wavemark_icon(size: int, hex_color: str, filled: bool = True,
-                  masque: bool | None = None) -> QIcon:
+                  masque: bool | None = None, pastille: str | None = None) -> QIcon:
     """Icône WaveMark : carré arrondi plein (`filled`) ou en contour.
 
     ⚠️ En **plein**, les barres sont peintes en blanc sur le carré coloré : demander
@@ -65,7 +89,11 @@ def wavemark_icon(size: int, hex_color: str, filled: bool = True,
     `masque` : force `setIsMask`, qui indique à macOS de reteindre l'icône selon sa
     barre de menus. Par défaut il suit `not filled` — le contour EST le template
     macOS. On le force à False pour un contour déjà à la bonne couleur (barre sombre
-    Linux), afin que l'intention reste lisible même si le drapeau y est ignoré."""
+    Linux), afin que l'intention reste lisible même si le drapeau y est ignoré.
+
+    `pastille` : couleur d'un disque composé dans le coin haut-droit (docs/54 §4.12).
+    Une icône à pastille n'est JAMAIS un template : macOS reteindrait aussi la
+    pastille dans la couleur de la barre, et elle ne dirait plus rien."""
     ratio = _ratio_ecran()
     pixmap = QPixmap(round(size * ratio), round(size * ratio))
     pixmap.setDevicePixelRatio(ratio)
@@ -76,8 +104,13 @@ def wavemark_icon(size: int, hex_color: str, filled: bool = True,
     echelle = size / _S
     painter.scale(echelle, echelle)
     _dessiner(painter, hex_color, filled)
+    if pastille is not None:
+        _dessiner_pastille(painter, pastille)
     painter.end()
 
     icone = QIcon(pixmap)
-    icone.setIsMask((not filled) if masque is None else masque)
+    if pastille is not None:
+        icone.setIsMask(False)
+    else:
+        icone.setIsMask((not filled) if masque is None else masque)
     return icone

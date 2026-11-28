@@ -80,6 +80,12 @@ def brancher(fenetre: "FenetrePrincipale", tray: "IconeTray", verificateur: "Ver
     verificateur.maj_disponible.connect(tray.notifier_maj_disponible)
     verificateur.verification_terminee.connect(
         lambda version: fenetre.definir_maj_disponible(version or None))
+    # Entrée « Installer la mise à jour X… » du menu du tray (docs/54 §4.12) : suit
+    # le badge, et son clic passe par la même procédure.
+    verificateur.maj_disponible.connect(lambda version, _url: tray.definir_maj_disponible(version))
+    verificateur.verification_terminee.connect(
+        lambda version: tray.definir_maj_disponible(version or None))
+    tray.maj_demandee.connect(lambda: gerer_clic_maj(fenetre, verificateur))
     verificateur.telechargement_progresse.connect(fenetre.definir_maj_progression)
     # Téléchargement vérifié : `mise_a_jour.demander()` est posé, on ferme — l'installeur
     # est lancé APRÈS le retour de `app.exec()` (cf. `__main__`).
@@ -87,6 +93,7 @@ def brancher(fenetre: "FenetrePrincipale", tray: "IconeTray", verificateur: "Ver
 
     def _sur_echec(message: str) -> None:
         fenetre.definir_maj_disponible(verificateur.version_disponible() or None)
+        tray.definir_maj_disponible(verificateur.version_disponible() or None)
         dialogues.avertir(fenetre, titre="Mise à jour impossible",
                           description=f"{message}\n\nVous pouvez réessayer plus tard ou "
                                       "télécharger la nouvelle version depuis la page des releases.")
@@ -96,3 +103,4 @@ def brancher(fenetre: "FenetrePrincipale", tray: "IconeTray", verificateur: "Ver
     # Badge dès le lancement si une version a été vue lors d'une session précédente
     # (mémoire en config, même hors ligne).
     fenetre.definir_maj_disponible(verificateur.version_disponible() or None)
+    tray.definir_maj_disponible(verificateur.version_disponible() or None)

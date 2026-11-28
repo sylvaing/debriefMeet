@@ -4,8 +4,8 @@ import logging
 import sys
 import time
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction, QCursor, QIcon, QKeySequence
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QCursor, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
@@ -18,8 +18,8 @@ from PySide6.QtWidgets import (
 
 from debrief_meet.core.config import Config
 from debrief_meet.core.modes import EtatVisuel, MachineEtats, Mode
-from debrief_meet.ui.export_diagnostic import exporter_et_informer
 from debrief_meet.ui import dialogues
+from debrief_meet.ui.dates_fr import formater_chrono_long, titre_par_defaut
 from debrief_meet.ui.etat_icone import icone_wavemark_pour_etat
 from debrief_meet.ui.fenetre_principale import FenetrePrincipale
 from debrief_meet.ui.gestionnaire_diarization import GestionnaireDiarization
@@ -37,12 +37,23 @@ _LINUX = sys.platform.startswith("linux")
 
 _TAILLE_ICONE_MENU = 14
 
-# mode → (libellé en cours, libellé au repos, clé de raccourci, icône, méthode de bascule)
-# Réunion seule depuis le retrait de la Dictée et du Journal (docs/54 §5) ; la table
-# reste en place jusqu'au menu à 3 états de docs/54 §4.12 (chantier 6).
-_MODES_MENU = {
-    Mode.REUNION: ("⏹ Arrêter Réunion", "Démarrer Réunion", "raccourci_reunion", "users-three", "toggle_reunion"),
-}
+# Menu à 3 états (docs/54 §4.12, maquette `Tray`) — libellés exacts.
+LIBELLE_DEMARRER = "Démarrer une réunion"
+LIBELLE_ARRETER = "Arrêter la réunion"
+LIBELLE_OUVRIR = "Ouvrir debriefMeet"
+LIBELLE_PREFERENCES = "Préférences…"
+LIBELLE_QUITTER = "Quitter"
+CLE_RACCOURCI = "raccourci_reunion"
+
+
+def libelle_maj(version: str) -> str:
+    return f"Installer la mise à jour {version}…"
+
+
+def libelle_en_cours(titre: str, secondes: int) -> str:
+    """En-tête non cliquable du menu pendant une réunion : « Titre · 00:23:41 »."""
+    return f"{titre} · {formater_chrono_long(secondes)}"
+
 
 # Couleurs des lignes du menu tray (§8.8 debriefMeet-C) : exception à la palette
 # maison, alignée sur les libellés système macOS (texte #1D1D1F, pas ink-900).
@@ -122,7 +133,32 @@ class _LigneQuitter(QWidget):
         super().mouseReleaseEvent(event)
 
 
+def _icone_point_rouge() -> QIcon:
+    """Point rouge de l'en-tête « en cours » — posé aussi en mode Disabled : l'item
+    est inactif (non cliquable), et Qt grise sinon son icône."""
+    ratio = 2
+    pixmap = QPixmap(_TAILLE_ICONE_MENU * ratio, _TAILLE_ICONE_MENU * ratio)
+    pixmap.setDevicePixelRatio(ratio)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(C.REC))
+    d = 8
+    o = (_TAILLE_ICONE_MENU - d) / 2
+    p.drawEllipse(int(o), int(o), d, d)
+    p.end()
+    icone = QIcon()
+    icone.addPixmap(pixmap, QIcon.Mode.Normal)
+    icone.addPixmap(pixmap, QIcon.Mode.Disabled)
+    return icone
+
+
 class IconeTray(QSystemTrayIcon):
+    # « Installer la mise à jour X… » — câblé par `ui/maj_actions.brancher` sur la
+    # même procédure que le badge de la fenêtre.
+    maj_demandee = Signal()
+
     def __init__(
         self,
         machine: MachineEtats,
@@ -147,10 +183,20 @@ class IconeTray(QSystemTrayIcon):
         self._evenement_pre_associe = None  # Evenement BlueMind en attente de _sur_reunion_demarree
         # Mise à jour vue pendant un enregistrement : notifiée au retour en IDLE (docs/53).
         self._maj_en_attente: tuple[str, str] | None = None
+        # Version proposée par le menu (« Installer la mise à jour X… »), None sinon.
+        self._maj_version: str | None = None
+        # Réunion en cours d'enregistrement (titre de l'en-tête du menu).
+        self._md_en_cours = None
+        self._titre_cache: str | None = None
+
+        self._timer_chrono = QTimer(self)
+        self._timer_chrono.setInterval(1000)
+        self._timer_chrono.timeout.connect(self._actualiser_en_tete)
 
         self._construire_menu()
         self._actualiser_icone(EtatVisuel.REPOS)
         self.rafraichir_raccourcis()
+        self._actualiser_libelles(machine.mode)
 
         machine.mode_change.connect(self._on_mode_change)
         machine.erreur.connect(self._on_erreur)
@@ -165,6 +211,15 @@ class IconeTray(QSystemTrayIcon):
         self.setToolTip("debriefMeet")
 
     def _construire_menu(self) -> None:
+        """Menu à 3 états (docs/54 §4.12) : toutes les entrées sont construites une
+        fois, `_actualiser_libelles` ne fait que les montrer ou les cacher — DBusMenu
+        (Linux) transporte la visibilité, et les connexions ne bougent jamais.
+
+        Repos : Démarrer une réunion · Ouvrir debriefMeet · Préférences… · ── · Quitter.
+        Mise à jour disponible : idem + Installer la mise à jour X… entre deux
+        séparateurs. Pendant une réunion : « Titre · chrono » (inactif) · Arrêter la
+        réunion · Ouvrir debriefMeet · ── · Quitter — ni Préférences ni mise à jour.
+        « Exporter le diagnostic… » a quitté le tray (Préférences › Diagnostic)."""
         # macOS : PAS de `setContextMenu()` — un menu attaché s'y ouvre au clic gauche
         # ET droit (limite Qt documentée, cf. IMPLEMENTATION_SPEC §8) ; le menu est
         # affiché manuellement sur clic droit (`_on_activation`).
@@ -172,33 +227,38 @@ class IconeTray(QSystemTrayIcon):
         # L'attache se fait en fin de méthode, une fois le menu peuplé.
         menu = QMenu()
         menu.setObjectName("trayMenu")
+        menu.aboutToShow.connect(self._sur_ouverture_menu)
         self._menu = menu
 
-        self._actions_modes: dict[Mode, QAction] = {}
-        for mode, (_actif, repos, _cle, icone, bascule) in _MODES_MENU.items():
-            action = QAction(_icone_menu(icone), repos, menu)
-            action.triggered.connect(getattr(self._machine, bascule))
+        self._action_en_cours = QAction(_icone_point_rouge(), "", menu)
+        self._action_en_cours.setEnabled(False)          # information, pas une action
+        menu.addAction(self._action_en_cours)
+
+        self._action_demarrer = QAction(_icone_menu("record-fill"), LIBELLE_DEMARRER, menu)
+        self._action_demarrer.triggered.connect(self._demarrer_reunion)
+        # Rouge de la maquette sur l'icône seule : `QMenu::item` ne cible pas un item
+        # précis en QSS, le texte suit la couleur commune (cf. `_LigneQuitter`).
+        self._action_arreter = QAction(_icone_menu("stop", C.DANGER), LIBELLE_ARRETER, menu)
+        self._action_arreter.triggered.connect(self._arreter_reunion)
+        for action in (self._action_demarrer, self._action_arreter):
             # Qt masque par défaut les raccourcis dans les menus contextuels
             # (`shortcutVisibleInContextMenu`) — notre QMenu s'affiche via popup()
             # comme un menu contextuel, donc invisible sans ce forçage explicite.
             action.setShortcutVisibleInContextMenu(True)
             menu.addAction(action)
-            self._actions_modes[mode] = action
 
-        menu.addSeparator()
+        self._action_ouvrir = QAction(_icone_menu("arrow-square-out"), LIBELLE_OUVRIR, menu)
+        self._action_ouvrir.triggered.connect(self._afficher_fenetre_principale)
+        menu.addAction(self._action_ouvrir)
 
-        action_ouvrir = QAction(_icone_menu("arrow-square-out"), "Ouvrir debriefMeet", menu)
-        action_ouvrir.triggered.connect(self._afficher_fenetre_principale)
-        menu.addAction(action_ouvrir)
-        menu.setDefaultAction(action_ouvrir)  # mis en avant (ordre spec §8) : gras, plus de fond permanent
+        self._action_prefs = QAction(_icone_menu("gear"), LIBELLE_PREFERENCES, menu)
+        self._action_prefs.triggered.connect(self._ouvrir_preferences)
+        menu.addAction(self._action_prefs)
 
-        action_prefs = QAction(_icone_menu("gear"), "Préférences…", menu)
-        action_prefs.triggered.connect(self._ouvrir_preferences)
-        menu.addAction(action_prefs)
-
-        action_diagnostic = QAction(_icone_menu("bug"), "Exporter le diagnostic…", menu)
-        action_diagnostic.triggered.connect(self._exporter_diagnostic)
-        menu.addAction(action_diagnostic)
+        self._sep_maj = menu.addSeparator()
+        self._action_maj = QAction(_icone_menu("arrow-circle-up", C.ACCENT_INK), "", menu)
+        self._action_maj.triggered.connect(self._installer_maj)
+        menu.addAction(self._action_maj)
 
         menu.addSeparator()
 
@@ -212,13 +272,13 @@ class IconeTray(QSystemTrayIcon):
         # Le widget rouge maison n'a de sens que là où Qt rend le menu lui-même.
         action_quitter: QAction
         if _LINUX:
-            action_quitter = QAction(_icone_menu("sign-out", C.REC), "Quitter", menu)
+            action_quitter = QAction(_icone_menu("sign-out", C.REC), LIBELLE_QUITTER, menu)
         else:
             ligne_quitter = _LigneQuitter(menu)
             ligne_quitter.cliquee.connect(menu.close)
             ligne_quitter.cliquee.connect(self.quitter)
             action_quitter = QWidgetAction(menu)
-            action_quitter.setText("Quitter")  # accessibilité + tests ; rendu par le widget
+            action_quitter.setText(LIBELLE_QUITTER)  # accessibilité + tests ; rendu par le widget
             action_quitter.setDefaultWidget(ligne_quitter)
         # Branché dans les deux cas. `QWidgetAction` n'émet pas `triggered` quand on
         # clique son widget (d'où le câblage sur `cliquee` ci-dessus), donc pas de
@@ -226,14 +286,54 @@ class IconeTray(QSystemTrayIcon):
         # navigation clavier, `trigger()` — passe par là et n'aboutissait nulle part.
         action_quitter.triggered.connect(self.quitter)
         menu.addAction(action_quitter)
+        self._action_quitter = action_quitter
 
         if _LINUX:
             # Conséquence assumée : sous GNOME le clic gauche ouvre le menu au lieu
-            # d'ouvrir la fenêtre. C'est la convention du bureau, et « Ouvrir
-            # debriefMeet » est le `defaultAction` du menu (en tête, en gras).
+            # d'ouvrir la fenêtre. C'est la convention du bureau ; l'action principale
+            # de l'état (Démarrer / Arrêter) est en tête et en gras (`defaultAction`).
             self.setContextMenu(menu)
 
+    def entrees_visibles(self) -> list[str]:
+        """Libellés du menu tels qu'affichés, séparateurs compris (« ── ») — pour les
+        tests et les rendus de vérification."""
+        out: list[str] = []
+        for action in self._menu.actions():
+            if not action.isVisible():
+                continue
+            out.append("──" if action.isSeparator() else action.text())
+        return out
+
+    def action_visible(self, libelle: str) -> QAction:
+        """L'entrée VISIBLE qui porte ce libellé (début du texte pour l'en-tête et la
+        mise à jour, dont le texte varie)."""
+        for action in self._menu.actions():
+            if action.isVisible() and not action.isSeparator() and action.text().startswith(libelle):
+                return action
+        raise LookupError(libelle)
+
+    def definir_maj_disponible(self, version: str | None) -> None:
+        """Version proposée par « Installer la mise à jour X… » (None : aucune).
+        Jamais affichée pendant une réunion (docs/54 §4.12)."""
+        self._maj_version = version or None
+        self._actualiser_libelles(self._machine.mode)
+
+    def _installer_maj(self) -> None:
+        self._afficher_fenetre_principale()
+        self.maj_demandee.emit()
+
+    def _demarrer_reunion(self) -> None:
+        if not self._machine.est_actif:
+            self._machine.toggle_reunion()
+
+    def _arreter_reunion(self) -> None:
+        if self._machine.est_actif:
+            self._machine.toggle_reunion()
+
     def _on_mode_change(self, mode: Mode) -> None:
+        if mode is Mode.IDLE:
+            self._md_en_cours = None
+            self._titre_cache = None
         self._actualiser_libelles(mode)
         logger.debug("Tray: mode → %s", mode.name)
         if mode is Mode.IDLE and self._maj_en_attente is not None:
@@ -262,11 +362,58 @@ class IconeTray(QSystemTrayIcon):
         self.setIcon(icone_wavemark_pour_etat(etat))
 
     def _actualiser_libelles(self, mode: Mode) -> None:
-        """La table 4×6 d'origine se réduisait à deux règles."""
-        for m, action in self._actions_modes.items():
-            actif, repos, _cle, _icone, _bascule = _MODES_MENU[m]
-            action.setText(actif if mode is m else repos)
-            action.setEnabled(mode is m or mode is Mode.IDLE)
+        """Montre les entrées de l'état courant (docs/54 §4.12)."""
+        en_reunion = mode is not Mode.IDLE
+        maj = self._maj_version is not None and not en_reunion
+        self._action_en_cours.setVisible(en_reunion)
+        self._action_demarrer.setVisible(not en_reunion)
+        self._action_arreter.setVisible(en_reunion)
+        self._action_prefs.setVisible(not en_reunion)
+        self._sep_maj.setVisible(maj)
+        self._action_maj.setVisible(maj)
+        self._action_maj.setText(libelle_maj(self._maj_version) if maj else "")
+        # L'action principale de l'état, en gras (maquette : Démarrer / Arrêter).
+        self._menu.setDefaultAction(self._action_arreter if en_reunion else self._action_demarrer)
+        if en_reunion:
+            self._actualiser_en_tete()
+            self._timer_chrono.start()
+        else:
+            self._timer_chrono.stop()
+            self._action_en_cours.setText("")
+
+    def _titre_en_cours(self) -> str:
+        md = self._md_en_cours
+        if md is None:
+            return "Réunion en cours"
+        from pathlib import Path
+
+        from debrief_meet.core.fichiers import (
+            date_heure_reunion, resoudre_chemin_reunion, titre_reunion)
+        # Le dossier est renommé juste après le démarrage quand la réunion vient d'une
+        # notification BlueMind (`_sur_reunion_demarree`) : re-résolution par préfixe.
+        md = resoudre_chemin_reunion(Path(str(md)))
+        return titre_reunion(md) or titre_par_defaut(date_heure_reunion(md))
+
+    def _actualiser_en_tete(self) -> None:
+        """Chaque seconde pendant une réunion : ne relit pas le fichier (le titre est
+        mis en cache au démarrage et à chaque ouverture du menu), reformate le chrono."""
+        if self._machine.mode is Mode.IDLE:
+            return
+        if self._titre_cache is None:
+            self._titre_cache = self._titre_en_cours()
+        self._action_en_cours.setText(
+            libelle_en_cours(self._titre_cache, self._machine.elapsed_seconds()))
+
+    def _sur_ouverture_menu(self) -> None:
+        self._titre_cache = None        # le titre a pu être modifié depuis
+        self._actualiser_en_tete()
+
+    def definir_reunion_en_cours(self, fichier: object) -> None:
+        """Le `transcription.md` de la réunion qui démarre (relayé par
+        `_sur_reunion_demarree`), dont le menu affiche le titre."""
+        self._md_en_cours = fichier
+        self._titre_cache = None
+        self._actualiser_en_tete()
 
     def _ouvrir_preferences(self) -> None:
         self._fenetre_principale.afficher_preferences()
@@ -301,17 +448,13 @@ class IconeTray(QSystemTrayIcon):
         self._fenetre_principale.activateWindow()
 
     def rafraichir_raccourcis(self) -> None:
-        """Affiche les glyphes de raccourcis (⌃⌥⌘D…) dans le menu — purement décoratif,
-        la capture réelle est faite par l'adaptateur Carbon (docs/28)."""
-        for mode, action in self._actions_modes.items():
-            cle = _MODES_MENU[mode][2]
-            action.setShortcut(QKeySequence.fromString(self._config.get(cle) or ""))
-
-    def _exporter_diagnostic(self) -> None:
-        """Doit marcher même quand tout le reste est cassé (docs/31 §3.6) — d'où le
-        chemin de code partagé avec le bouton de Préférences › Journalisation, plutôt
-        qu'une délégation de l'un à l'autre."""
-        exporter_et_informer(self._fenetre_principale)
+        """Affiche le raccourci réel de la réunion (⌃⌥⌘R sur macOS, Ctrl+Alt+R sous
+        Windows, celui des Préférences s'il a été changé) sur Démarrer ET Arrêter —
+        purement décoratif, la capture réelle est faite par l'adaptateur de l'OS
+        (docs/28). Qt le rend dans la notation de la plateforme."""
+        sequence = QKeySequence.fromString(self._config.get(CLE_RACCOURCI) or "")
+        self._action_demarrer.setShortcut(sequence)
+        self._action_arreter.setShortcut(sequence)
 
     # ── Notifications de diarization ────────────────────────────────────────────
 
@@ -388,7 +531,8 @@ class IconeTray(QSystemTrayIcon):
     def _sur_reunion_demarree(self, fichier: object) -> None:
         """Câblée sur `OrchestrateurReunion.reunion_demarree` — pré-associe le
         fichier tout juste créé si l'enregistrement vient du clic sur une
-        notification F3 (§8)."""
+        notification F3 (§8). Donne aussi au menu le titre de la réunion en cours."""
+        self.definir_reunion_en_cours(fichier)
         evt = self._evenement_pre_associe
         self._evenement_pre_associe = None
         if evt is None:

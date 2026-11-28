@@ -433,10 +433,107 @@ def _rendre_chantier_3(sortie: Path, racine: Path) -> list[Path]:
     return rendus
 
 
+# ── Chantier 6 : tray — menu à 3 états, icône à pastilles ───────────────────────
+
+def _rendre_chantier_6(sortie: Path, racine: Path) -> list[Path]:
+    """Menu du tray dans ses 3 états (maquette `Tray`) et les icônes par état (maquette
+    `IconeTray`), chacune sur barre claire ET sur bandeau sombre GNOME, à 22 px (taille
+    réelle) et agrandies ×4 pour l'inspection, plus une planche récapitulative."""
+    from PySide6.QtCore import QRect, Qt
+    from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
+
+    from debrief_meet.core import mode_transcription
+    from debrief_meet.core.fichiers import chemin_reunion, definir_titre
+    from debrief_meet.core.modes import EtatVisuel, MachineEtats
+    from debrief_meet.ui.etat_icone import icone_wavemark_pour_etat
+    from debrief_meet.ui.fenetre_principale import FenetrePrincipale
+    from debrief_meet.ui.tray import IconeTray
+
+    rendus: list[Path] = []
+    cfg = _config_demo(racine, mode_transcription.DISTANT)
+    mode_transcription.initialiser(cfg)
+    machine = MachineEtats()
+    fenetre = FenetrePrincipale(machine, cfg)
+    tray = IconeTray(machine, cfg, fenetre_principale=fenetre)
+
+    def menu(nom: str) -> None:
+        chemin = sortie / f"tray_menu_{nom}.png"
+        _rendre_menu(tray._menu, chemin)
+        rendus.append(chemin)
+
+    menu("repos")
+    tray.definir_maj_disponible("0.5.1")
+    menu("maj")
+    md = chemin_reunion(racine / "reunions", datetime(2026, 11, 28, 9, 30))
+    md.parent.mkdir(parents=True, exist_ok=True)
+    md.write_text("# Réunion — 2026-11-28 09:30\n", encoding="utf-8")
+    definir_titre(md, "Comité de direction")
+    machine.toggle_reunion()
+    machine.elapsed_seconds = lambda: 23 * 60 + 41          # chrono de la maquette
+    tray._sur_reunion_demarree(md)
+    menu("reunion")
+    tray._timer_chrono.stop()
+    machine.toggle_reunion()
+    fenetre._recording_controller._timer.stop()
+
+    etats = (
+        ("Repos", EtatVisuel.REPOS),
+        ("Enregistrement", EtatVisuel.ENREGISTREMENT),
+        ("Traitement", EtatVisuel.TRANSCRIPTION),
+        ("Terminé", EtatVisuel.TERMINE),
+        ("Résultat à voir", EtatVisuel.RESULTAT_A_VOIR),
+        ("Erreur", EtatVisuel.ERREUR),
+    )
+    # Fonds de la maquette : #ECECEC (barre claire), #1E1E1E (bandeau GNOME).
+    barres = (("claire", False, "#ECECEC"), ("sombre", True, "#1E1E1E"))
+    for suffixe, sombre, fond in barres:
+        for nom, etat in etats:
+            for echelle in (1, 4):
+                # Rendue À la taille voulue : un QIcon n'agrandit jamais son pixmap.
+                icone = icone_wavemark_pour_etat(etat, 22 * echelle, barre_sombre=sombre)
+                cote = 44 * echelle
+                pm = QPixmap(cote, cote)
+                pm.fill(QColor(fond))
+                p = QPainter(pm)
+                p.drawPixmap(11 * echelle, 11 * echelle,
+                             icone.pixmap(22 * echelle, 22 * echelle))
+                p.end()
+                slug = nom.lower().replace(" ", "_").replace("é", "e").replace("à", "a")
+                chemin = sortie / f"icone_{slug}_{suffixe}{'' if echelle == 1 else '_x4'}.png"
+                pm.save(str(chemin))
+                rendus.append(chemin)
+
+    # Planche : une ligne par barre, les 6 états, agrandis ×3 sur leur fond.
+    case, marge = 132, 16
+    planche = QPixmap(marge + len(etats) * (case + marge), 2 * (case + 40 + marge) + marge)
+    planche.fill(QColor("#F6F7F9"))
+    p = QPainter(planche)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    police = QFont("IBM Plex Sans")
+    police.setPixelSize(13)
+    p.setFont(police)
+    for ligne, (_suffixe, sombre, fond) in enumerate(barres):
+        y = marge + ligne * (case + 40 + marge)
+        for col, (nom, etat) in enumerate(etats):
+            x = marge + col * (case + marge)
+            p.fillRect(QRect(x, y, case, case), QColor(fond))
+            icone = icone_wavemark_pour_etat(etat, 66, barre_sombre=sombre)
+            p.drawPixmap(x + (case - 66) // 2, y + (case - 66) // 2, icone.pixmap(66, 66))
+            p.setPen(QColor("#1A1D23"))
+            libelle = nom + (" — Linux" if sombre and etat is EtatVisuel.REPOS else "")
+            p.drawText(QRect(x, y + case + 4, case, 30), Qt.AlignmentFlag.AlignHCenter, libelle)
+    p.end()
+    chemin = sortie / "icones_planche.png"
+    planche.save(str(chemin))
+    rendus.append(chemin)
+    return rendus
+
+
 CHANTIERS = {
     "1": _rendre_chantier_1,
     "2": _rendre_chantier_2,
     "3": _rendre_chantier_3,
+    "6": _rendre_chantier_6,
 }
 
 

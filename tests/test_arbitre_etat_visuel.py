@@ -50,22 +50,25 @@ def test_enregistrement_gagne_sur_le_job_puis_l_orange_revient(qapp):
                     EtatVisuel.TRANSCRIPTION]
 
 
-def test_fin_de_job_flash_vert_puis_repos(qapp):
+def test_fin_de_job_flash_vert_puis_resultat_a_voir(qapp):
+    """docs/54 §4.12 : le flash vert ne revient plus au repos, il cède la place à la
+    pastille bleue « Résultat à voir »."""
     _, _, jobs, emis = _arbitre(qapp)
     jobs.demarre.emit(MD)
     jobs.termine.emit(MD, MD)
     assert emis == [EtatVisuel.TRANSCRIPTION, EtatVisuel.TERMINE]
     qapp.processEvents()  # le singleShot(0) de fin de flash
-    assert emis[-1] == EtatVisuel.REPOS
+    assert emis[-1] == EtatVisuel.RESULTAT_A_VOIR
 
 
-def test_echec_de_job_flash_gris(qapp):
+def test_echec_de_job_passe_en_erreur_sans_flash(qapp):
+    """Plus de flash gris : la pastille rouge persiste jusqu'à l'ouverture."""
     _, _, jobs, emis = _arbitre(qapp)
     jobs.demarre.emit(MD)
     jobs.echoue.emit(MD, "boum")
     assert emis == [EtatVisuel.TRANSCRIPTION, EtatVisuel.ERREUR]
     qapp.processEvents()
-    assert emis[-1] == EtatVisuel.REPOS
+    assert emis[-1] == EtatVisuel.ERREUR
 
 
 def test_fin_de_flash_revient_a_l_orange_si_un_autre_job_tourne(qapp):

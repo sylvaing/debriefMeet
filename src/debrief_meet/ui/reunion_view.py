@@ -149,6 +149,9 @@ class ReunionView(QWidget):
     # « Vérifier le micro » (échec « aucun son », docs/54 §4.8) : la fenêtre ouvre ses
     # Préférences — la vue ne connaît pas la page voisine.
     preferences_demandees = Signal()
+    # Une réunion vient d'être ouverte (sélection d'une seule ligne) — l'icône de tray
+    # retire alors sa pastille « à voir » / « en échec » (docs/54 §4.12).
+    reunion_ouverte = Signal(object)  # Path du transcription.md
 
     def __init__(
         self,
@@ -337,6 +340,15 @@ class ReunionView(QWidget):
     def _sur_selection_change(self, *_args) -> None:
         if not self._en_rechargement:
             self._rafraichir_panneau()
+            chemins = self._chemins_selectionnes()
+            if len(chemins) == 1:
+                self.reunion_ouverte.emit(chemins[0])
+
+    def reunion_affichee(self) -> Path | None:
+        """Réunion seule affichée dans le panneau de détail (None : aucune ou
+        sélection multiple)."""
+        chemins = self._chemins_selectionnes()
+        return chemins[0] if len(chemins) == 1 else None
 
     def _rafraichir_panneau(self) -> None:
         chemins = self._chemins_selectionnes()
