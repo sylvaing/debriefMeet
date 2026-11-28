@@ -241,3 +241,12 @@ def test_pas_de_bordure_la_ou_le_wm_en_dessine_une(qapp, tmp_path, monkeypatch):
     fenetre = mod.FenetrePrincipale(MachineEtats(), _config(tmp_path))
 
     assert fenetre.centralWidget().styleSheet() == ""
+
+
+def test_verifier_le_micro_ouvre_preferences_transcription(fen):
+    """« Vérifier le micro » d'un échec « aucun son » (docs/54 §4.8) : le micro vit dans
+    Préférences › Transcription — la page s'ouvre sur cette section."""
+    fen._reunion_view.preferences_demandees.emit()
+    prefs = fen._preferences_view
+    assert fen._pages.currentWidget() is prefs
+    assert prefs._nav.currentItem().text() == "Transcription"

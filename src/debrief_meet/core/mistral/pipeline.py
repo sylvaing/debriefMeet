@@ -188,7 +188,7 @@ def _transcrire_via_voxtral(chemin_md: Path, client: ClientMistral, config: "Con
         raise ErreurMistral(
             f"Réunion trop longue pour la transcription cloud "
             f"({duree_reunion_min:.0f} min > limite {duree_max} min réglée dans "
-            "Préférences › IA en ligne).")
+            "Préférences › Transcription › Réglages avancés).")
 
     langue = config.get("langue")
     modele = config.get("mistral_modele_transcription")
@@ -262,7 +262,7 @@ def transcrire_reunion(chemin_md: Path, config: "Config") -> Path:
     chemin_md = resoudre_chemin_reunion(chemin_md)
     cle_api = config.get("mistral_cle_api")
     if not cle_api:
-        raise ErreurMistral("Aucune clé API Mistral configurée (Préférences › IA en ligne).")
+        raise ErreurMistral("Aucune clé API Mistral configurée (Préférences › Transcription).")
 
     infos = _infos_evenement(chemin_md)
     # Biais identique au pipeline CR : invités BlueMind d'abord, puis les termes
@@ -307,7 +307,7 @@ def generer_cr_reunion(chemin_md: Path, config: "Config", prompt: str | None = N
     chemin_md = resoudre_chemin_reunion(chemin_md)
     cle_api = config.get("mistral_cle_api")
     if not cle_api:
-        raise ErreurMistral("Aucune clé API Mistral configurée (Préférences › Remote IA).")
+        raise ErreurMistral("Aucune clé API Mistral configurée (Préférences › Transcription).")
 
     if prompt is None or not prompt.strip():
         prompt = contenu_actif(config.get("prompts"), config.get("prompt_actif")) or CR_SIMPLE_CONTENU

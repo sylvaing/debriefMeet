@@ -522,7 +522,7 @@ class CaptureMicroSounddevice(CaptureMicro):
             "non compensés depuis l'ouverture du flux ; %s (%d bloc(s) sans horodatage, "
             "%d overflow(s) non compensé(s), %d trou(s) comblé(s)). L'alignement "
             "moi/systeme n'est plus garanti et l'AEC va décrocher. Choisir un micro sous "
-            "un autre host API (Préférences › Audio) — cf. docs/48 §8.",
+            "un autre host API (Préférences › Transcription) — cf. docs/48 §8.",
             deficit * 1000, cause, sans_horodatage, sans_trou, trous)
 
     def recuperer_echantillons(self) -> np.ndarray:

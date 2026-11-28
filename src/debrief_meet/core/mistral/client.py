@@ -120,7 +120,7 @@ def _refuser_si_plafond_nul(reponse: httpx.Response, chemin: str, kwargs: dict) 
     raise ErreurModeleIndisponibleMistral(
         f"{designation} n'est pas servi par votre abonnement Mistral "
         f"(429 sur {chemin}, plafond annoncé à 0 requête/minute) — réessayer plus tard "
-        f"n'y changera rien. Choisir un autre modèle dans Préférences › IA en ligne. "
+        f"n'y changera rien. Choisir un autre modèle dans Préférences › Transcription › Réglages avancés. "
         f"Réponse : {reponse.text[:200]}")
 
 

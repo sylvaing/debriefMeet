@@ -98,7 +98,7 @@ class FenetrePrincipale(QMainWindow):
         self._ajouter_page(PAGE_REUNION, self._reunion_view)
         self._ajouter_page(PAGE_PREFERENCES, self._preferences_view)
         # « Vérifier le micro » d'un échec « aucun son » (docs/54 §4.8).
-        self._reunion_view.preferences_demandees.connect(self.afficher_preferences)
+        self._reunion_view.preferences_demandees.connect(self._afficher_reglages_audio)
         self._reunion_view.reunion_ouverte.connect(self.reunion_ouverte)
 
         toolbar = self._construire_toolbar()
@@ -198,6 +198,11 @@ class FenetrePrincipale(QMainWindow):
     def afficher_reunion(self) -> None:
         self._barre.afficher_preferences(False)
         self._pages.setCurrentIndex(self._index_pages[PAGE_REUNION])
+
+    def _afficher_reglages_audio(self) -> None:
+        """« Vérifier le micro » (docs/54 §4.8) : le micro vit dans Transcription."""
+        self.afficher_preferences()
+        self._preferences_view.afficher_section("Transcription")
 
     def afficher_preferences(self) -> None:
         self._barre.afficher_preferences(True)

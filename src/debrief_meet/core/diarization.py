@@ -191,7 +191,7 @@ class DiarizationPyannote(MoteurDiarization):
         if pipeline is None:
             raise ErreurDiarization(
                 "pyannote indisponible : modèle non téléchargé "
-                "(Préférences › Audio › Configurer la diarization…).")
+                "(Préférences › Transcription › Reconnaître qui parle).")
         if torch.cuda.is_available():
             pipeline.to(torch.device("cuda"))
         else:

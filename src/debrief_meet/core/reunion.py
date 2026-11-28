@@ -385,7 +385,7 @@ class OrchestrateurReunion(QObject):
                        "périphérique d'entrée probablement inactif")
         self.micro_muet.emit(
             "Aucun son capté sur le micro — vérifiez le périphérique "
-            "dans Préférences › Audio")
+            "dans Préférences › Transcription")
 
     def _enregistrer_duree(self) -> None:
         """Stocke la durée écoulée dans le `.md` (titre/durée de l'Historique, docs/14)."""
