@@ -215,7 +215,12 @@ def test_garde_de_temps_liste_la_replique(qapp, tmp_path):
     dlg, _ = _feuille(tmp_path, [EVT_DEMO()], synchro=synchro, timeout_ms=20)
     dlg.demarrer()
     assert dlg.page == PAGE_ATTENTE
-    QTest.qWait(80)
+    # Attente bornée plutôt qu'un délai fixe : 80 ms ne suffisaient pas au runner
+    # macOS de la CI (2026-11-28) pour qu'une garde de 20 ms tire.
+    for _ in range(100):                       # 2 s au plus, par pas de 20 ms
+        if dlg.page == PAGE_LISTE:
+            break
+        QTest.qWait(20)
     assert dlg.page == PAGE_LISTE
     # Une fin tardive ne recharge plus rien (signaux coupés).
     dlg._lignes[0].setObjectName("marque")

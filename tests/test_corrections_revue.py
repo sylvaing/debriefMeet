@@ -651,6 +651,11 @@ def test_case_journal_detaille_ne_pilote_que_le_niveau(qapp, tmp_path, monkeypat
     monkeypatch.setattr(diagnostic, "configurer_logs", lambda **k: appels.append(k))
     vue = _prefs(tmp_path)
     vue._config.set("logs_actifs", False)
+    # État de départ explicite : `logs_debug` vaut True par défaut sous Windows/Linux
+    # (docs/49 L5) — sans ça, cocher ne change rien et n'émet aucun `toggled` (CI .deb).
+    vue._check_debug.blockSignals(True)
+    vue._check_debug.setChecked(False)
+    vue._check_debug.blockSignals(False)
     vue._check_debug.setChecked(True)
     vue._check_debug.setChecked(False)
     assert appels == [{"actifs": True, "debug": True}, {"actifs": True, "debug": False}]
