@@ -1,0 +1,7 @@
+<svg width="360" height="196" viewBox="0 0 360 196" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica Neue, Arial, sans-serif">
+  <title>Étape 4 — Agenda BlueMind connecté</title>
+  <rect x="6" y="6" width="348" height="184" rx="12" fill="#ffffff" stroke="#D2D6DC" stroke-width="1.5"/>
+  <circle cx="180" cy="84" r="26" fill="#E4F7EA" stroke="#34C759" stroke-width="1.5"/>
+  <path d="M168 84 l8 9 l16 -19" fill="none" stroke="#34C759" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="180" y="134" font-size="13" fill="#157A52" text-anchor="middle" font-weight="600">Agenda connecté</text>
+</svg>

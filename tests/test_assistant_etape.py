@@ -11,6 +11,7 @@ from __future__ import annotations
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QLabel, QPushButton
 
+from debrief_meet.ui.theme import C
 from debrief_meet.ui.assistant_etape import (
     DOSSIER_ASSETS,
     bouton_lien,
@@ -80,13 +81,111 @@ def _boutons_des_pages(assistant) -> list[QPushButton]:
 def test_tous_les_boutons_de_page_sont_styles(qapp, tmp_path):
     from debrief_meet.core.config import Config
     from debrief_meet.ui.assistant_diarization import AssistantDiarization
+    from debrief_meet.ui.assistant_bluemind import AssistantBlueMind
     from debrief_meet.ui.assistant_mistral import AssistantMistral
 
-    assistants = [AssistantDiarization(),
-                  AssistantMistral(Config(chemin=tmp_path / "config.json"))]
+    cfg = Config(chemin=tmp_path / "config.json")
+    cfg.set("bluemind_url", "https://bm.example.com/api")     # étape 1 : « Ouvrir le webmail »
+    assistants = [AssistantDiarization(), AssistantMistral(cfg), AssistantBlueMind(cfg)]
     for a in assistants:
         boutons = _boutons_des_pages(a)
         assert boutons, f"{type(a).__name__} : aucun bouton de page trouvé"
         for b in boutons:
             assert b.objectName() in _NOMS_STYLES, f"{type(a).__name__} : « {b.text()} » sans style"
             assert not b.icon().isNull(), f"{type(a).__name__} : « {b.text()} » sans icône"
+
+
+# ── Gabarit commun (docs/54 §4.15) ──────────────────────────────────────────────
+
+def _corps(qapp, **kw):
+    from debrief_meet.ui.assistant_etape import Champ, CorpsAssistant, Etape
+
+    class _Corps(CorpsAssistant):
+        def __init__(self):
+            super().__init__("Essai", [
+                Etape("1. Lire", "Texte.", illustration="diar_etape_1.svg",
+                      lien=("Ouvrir", "https://example.test")),
+                Etape("2. Saisir", champs=(Champ("x", "Valeur", "…"),),
+                      action="Tester", attente="Test…"),
+                Etape("Fini", "Bravo.", fin=True),
+            ], **kw)
+            self.tests = []
+            self.reponse = None
+
+        def _verifier(self, valeurs):
+            return None if valeurs["x"] else "Valeur requise."
+
+        def _tester(self, valeurs):
+            self.tests.append(valeurs["x"])
+            if self.reponse is True:
+                self._test_reussi()
+            elif isinstance(self.reponse, str):
+                self._test_echoue(self.reponse)
+    return _Corps()
+
+
+def test_gabarit_progression_et_segments(qapp):
+    c = _corps(qapp)
+    assert c.titre_assistant.text() == "Essai"
+    assert c.numero.text() == "Étape 1 sur 3"
+    c._btn_suiv.click()
+    assert c.numero.text() == "Étape 2 sur 3"
+    assert c._btn_suiv.text() == "Tester"
+    assert C_ACCENT in c._segments[1].styleSheet()
+    assert C_ACCENT not in c._segments[2].styleSheet()
+
+
+def test_gabarit_verification_locale_sans_test(qapp):
+    c = _corps(qapp, etape=1)
+    c._btn_suiv.click()
+    assert c.tests == [] and c.statut().text() == "Valeur requise."
+
+
+def test_gabarit_test_en_attente_puis_succes_puis_terminer(qapp):
+    c = _corps(qapp, etape=1)
+    c.champ("x").setText("ok")
+    c._btn_suiv.click()                       # pas de réponse : test « en cours »
+    assert c.statut().text() == "Test…" and not c._btn_suiv.isEnabled()
+    assert not c._btn_annuler.isEnabled() and not c._btn_prec.isEnabled()
+    c._test_reussi()
+    assert c.index() == 2 and c.reussi()
+    assert c._btn_suiv.text() == "Terminer" and c._btn_prec.isHidden()
+    fins = []
+    c.termine.connect(fins.append)
+    c._btn_suiv.click()
+    assert fins == [True]
+
+
+def test_gabarit_echec_reste_sur_l_etape(qapp):
+    c = _corps(qapp, etape=1)
+    c.reponse = "Refusé."
+    c.champ("x").setText("ko")
+    c._btn_suiv.click()
+    assert c.index() == 1 and not c.reussi()
+    assert c.statut().text() == "Refusé." and c._btn_suiv.isEnabled()
+
+
+def test_gabarit_entree_valide_le_champ(qapp):
+    c = _corps(qapp, etape=1)
+    c.reponse = True
+    c.champ("x").setText("ok")
+    c.champ("x").returnPressed.emit()
+    assert c.tests == ["ok"] and c.index() == 2
+
+
+def test_gabarit_libelle_retour_et_annule(qapp):
+    """Intégré dans la carte de bienvenue : « Retour » au lieu d'« Annuler »."""
+    c = _corps(qapp, libelle_annuler="Retour")
+    annules = []
+    c.annule.connect(lambda: annules.append(True))
+    assert c._btn_annuler.text() == "Retour"
+    c._btn_annuler.click()
+    assert annules == [True]
+
+
+def test_gabarit_etape_initiale_ne_peut_pas_etre_le_succes(qapp):
+    c = _corps(qapp, etape=2)
+    assert c.index() == 0
+
+
+C_ACCENT = C.ACCENT

@@ -7,7 +7,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import QLabel
 
 from debrief_meet.ui.assistant_diarization import (
-    _PAGE_TELECHARGEMENT,
+    _PAGE_FIN,
     _PAGE_TOKEN,
     AssistantDiarization,
     _WorkerTelechargement,
@@ -42,12 +42,22 @@ def test_assets_illustrations_presents():
         assert (DOSSIER_ASSETS / f"diar_etape_{i}.svg").exists()
 
 
-def test_maquette_de_fin_masquee_avant_le_succes(qapp):
-    """Elle affirme « Diarization activée » : la montrer pendant le téléchargement (ou
-    après un échec) contredirait le libellé juste en dessous."""
+def test_etape_de_succes_inatteignable_sans_telechargement(qapp):
+    """Elle affirme « Locuteurs activés » : la montrer pendant le téléchargement (ou
+    après un échec) contredirait ce qui se passe."""
     a = AssistantDiarization()
-    a._stack.setCurrentIndex(_PAGE_TELECHARGEMENT)
+    a.assistant.aller(_PAGE_FIN)
+    assert a._stack.currentIndex() == 0
     assert a._illustration_fin.isVisibleTo(a) is False
+
+
+def test_libelles_de_la_maquette(qapp):
+    a = AssistantDiarization()
+    assert a.titre_assistant.text() == "Activer la reconnaissance des locuteurs"
+    assert a.numero.text() == "Étape 1 sur 5"
+    a.assistant.aller(_PAGE_TOKEN)
+    assert a._btn_suiv.text() == "Vérifier et télécharger"
+    assert a._champ_token.placeholderText() == "hf_…"
 
 
 def test_chaque_etape_a_son_illustration(qapp):
@@ -102,12 +112,13 @@ def test_verifier_telecharge_puis_succes(qapp, qtbot, monkeypatch):
     a = AssistantDiarization()
     a._stack.setCurrentIndex(_PAGE_TOKEN)
     a._champ_token.setText("hf_abc")
-    a._suivant()                                      # déclenche le téléchargement
-    assert a._stack.currentIndex() == _PAGE_TELECHARGEMENT
-    qtbot.waitUntil(lambda: a._succes, timeout=5000)
+    a._btn_suiv.click()                               # déclenche le téléchargement
+    assert a._stack.currentIndex() == _PAGE_TOKEN     # attente dite sur l'étape
+    assert a.statut().text().startswith("Téléchargement du modèle…")
+    qtbot.waitUntil(lambda: a._stack.currentIndex() == _PAGE_FIN, timeout=5000)
     a._thread.wait(2000)
     assert appels == ["hf_abc"]
-    assert "activée" in a._label_resultat.text().lower()
+    assert a._succes is True
     assert a._btn_suiv.text() == "Terminer"
     assert a._illustration_fin.isVisibleTo(a) is True       # maquette révélée au succès
 
@@ -121,9 +132,10 @@ def test_echec_permet_de_reessayer(qapp, qtbot, monkeypatch):
     a = AssistantDiarization()
     a._stack.setCurrentIndex(_PAGE_TOKEN)
     a._champ_token.setText("mauvais")
-    a._suivant()
-    qtbot.waitUntil(lambda: not a._thread.isRunning(), timeout=5000)
+    a._btn_suiv.click()
+    qtbot.waitUntil(lambda: a._btn_suiv.isEnabled(), timeout=5000)
     assert a._succes is False
-    assert "token incorrect" in a._label_resultat.text().lower()
-    assert a._btn_suiv.text() == "Réessayer"
+    assert a._stack.currentIndex() == _PAGE_TOKEN
+    assert "token incorrect" in a.statut().text().lower()
+    assert a._btn_suiv.text() == "Vérifier et télécharger"
     assert a._illustration_fin.isVisibleTo(a) is False      # jamais de succès affiché
