@@ -614,8 +614,10 @@ class PanneauReunion(QWidget):
             zone.setObjectName("boutonAssocier")
             zone.setAccessibleName("Associer à un événement BlueMind")
             zone.setFixedHeight(30)
+            # Bordure PLEINE, pas les pointillés de la maquette : rendus par Qt, ils
+            # faisaient un contour tremblé, « bizarre » au test réel du 2026-11-28.
             zone.setStyleSheet(
-                f"QPushButton#boutonAssocier {{ background: {C.SURFACE}; border: 1px dashed {C.INK200};"
+                f"QPushButton#boutonAssocier {{ background: {C.SURFACE}; border: 1px solid {C.BORDER_CONTROL};"
                 f" border-radius: 15px; padding: 0; }}"
                 f"QPushButton#boutonAssocier:hover {{ border-color: {C.ACCENT}; }}"
                 f"QPushButton#boutonAssocier:focus {{ border: 1px solid {C.ACCENT}; }}")
