@@ -746,3 +746,115 @@ réunion PUIS quitte, l'item du menu passe par la question). Régression simulé
 bout en bout dans l'app (toutes les causes sont simulées par leurs types d'exception), le
 dialogue Quitter réellement ouvert depuis le tray natif (testé par appel et par
 `trigger()` de l'action), le rendu natif macOS/Windows (rendus offscreen Fusion).
+
+### Chantier 6 — Tray : menu à 3 états, icône à pastilles (2026-11-28)
+
+**Livré** (§4.12) :
+- **Menu à 3 états** (`ui/tray.py`), libellés de la maquette `Tray` : *Repos* =
+  Démarrer une réunion (raccourci **réel** : `raccourci_reunion` de la config, rendu par
+  Qt dans la notation de l'OS — ⌃⌥⌘R sur macOS, Ctrl+Alt+R sous Windows) · Ouvrir
+  debriefMeet · Préférences… · ── · Quitter ; *Mise à jour disponible* = idem + ──
+  · « Installer la mise à jour X… » avant Quitter ; *Pendant une réunion* = « Titre ·
+  00:23:41 » (inactif, point rouge) · Arrêter la réunion · Ouvrir debriefMeet · ── ·
+  Quitter. Toutes les entrées sont construites une fois et seulement montrées/cachées
+  (DBusMenu transporte la visibilité). Le titre est celui du `transcription.md` actif
+  (H1 ou « Réunion du 28 nov. 09:30 »), re-résolu par `resoudre_chemin_reunion`
+  (renommage par une notification BlueMind juste après le démarrage), mis en cache et
+  relu à chaque ouverture du menu ; le chrono avance chaque seconde sans relire le
+  fichier. « Installer la mise à jour X… » émet `maj_demandee`, branché par
+  `maj_actions.brancher` sur **la même** `gerer_clic_maj` que le badge ; l'entrée suit
+  `maj_disponible` / `verification_terminee` / la version mémorisée en config.
+- **« Exporter le diagnostic… » retiré du tray.** Le bouton existe déjà dans
+  Préférences (section Journalisation sur cette base, `PreferencesView._exporter_logs`)
+  ; c'est le chantier 4 qui le range dans « Diagnostic ». Son commentaire « même chemin
+  de code que l'item du tray » est désormais faux — non touché ici (fichier du
+  chantier 4), à corriger à la fusion.
+- Contraintes de plateforme **inchangées** : `setContextMenu()` sous Linux seulement,
+  « Quitter » en `QAction` simple sous Linux et widget rouge ailleurs, dialogue
+  « Une réunion est en cours d'enregistrement » du chantier 3 conservé (`quitter()`).
+- **Icône à pastilles** : `EtatVisuel.RESULTAT_A_VOIR` (nouveau) et `ERREUR`
+  (redéfini : plus un flash gris mais un état persistant). Image composée
+  (`wavemark_icon(..., pastille=)`) : l'icône de REPOS **de la barre** (gris ardoise,
+  ou blanc sur bandeau sombre GNOME) + un disque `C.TRAY_PASTILLE_A_VOIR` (= `ACCENT`)
+  ou `C.TRAY_PASTILLE_ERREUR` (= `TRAY_RECORDING`) au coin haut-droit, détouré par un
+  **anneau transparent** (lisible sur toute barre, sans connaître sa couleur). Une
+  icône à pastille n'est jamais un template ; le template reste réservé au repos sans
+  pastille. `icone_wavemark_pour_etat(etat, taille, barre_sombre=None)` permet de
+  rendre les deux barres depuis n'importe quel poste.
+- **`ArbitreEtatVisuel`** : ensembles `_a_voir` / `_en_echec` indexés par
+  `identite_reunion`, alimentés par les **mêmes** paires `PAIRES_FIN` (succès → flash
+  vert 3 s puis « Résultat à voir » ; échec → « Erreur » direct) ; priorité
+  Enregistrement › flash Terminé › Traitement › Erreur › Résultat à voir › Repos. Un
+  nouveau lancement (`demarre`) ou un succès efface l'échec de la réunion.
+  `reunion_ouverte(md)` vide les deux ensembles pour cette réunion ; câblé dans
+  `__main__` sur `FenetrePrincipale.reunion_ouverte`, relais du **nouveau** signal
+  `ReunionView.reunion_ouverte` (émis à toute sélection d'une seule ligne, hors
+  rechargement — seul ajout au fichier du chantier 5, avec le getter
+  `reunion_affichee()`). `est_affichee=fenetre.montre_reunion` : pas de pastille si
+  la réunion est **déjà sous les yeux** quand le job finit (fenêtre visible et active,
+  page Réunions, elle seule dans le panneau, comparée par identité).
+- Logo de la barre de la fenêtre : `ERREUR`/`RESULTAT_A_VOIR` gardent la couleur de
+  marque (`_COULEURS_LOGO`) ; `TRAY_ERROR` (gris) retiré du thème, plus utilisé.
+- `scripts/rendu_refonte.py --chantier 6` : 3 menus + 6 états × 2 barres × (22 px, ×4)
+  + une planche, dans `.maquette-refonte/rendus/chantier-6/`.
+
+**Tests** : dans ce worktree (sans helper Swift compilé ni audio canonique du benchmark,
+d'où 2 échecs d'environnement des deux côtés) **1917 passed → 1956 passed**, 12 skipped,
+6 deselected — base mesurée sur `8765a09` dans le même environnement. Nouveau
+`tests/test_tray_etats.py` (38) : entrées visibles et ordre des 3 états, absence de
+« Exporter le diagnostic… » partout, en-tête (titre, chrono qui avance, inactif, titre
+par défaut, renommage), raccourci réel sur Démarrer/Arrêter, action par défaut par
+état, **déclenchement** de chaque entrée (réunion démarrée puis arrêtée, Démarrer
+n'arrête jamais, fenêtre affichée, page Préférences, `maj_demandee`), câblage de bout
+en bout avec `maj_actions.brancher` + un vrai `VerificateurMaj`, Quitter dans les 3
+états sous Linux et ailleurs ; arbitre (pastille posée puis retirée, autre réunion sans
+effet, renommage, erreur › à voir, priorité complète, flash avant pastille, relance et
+succès effacent l'échec, réunion déjà affichée, sentinelle `Path()`), **vraie sélection**
+dans `ReunionView` qui vide la pastille, `montre_reunion` ; images rendues (couleur de
+la pastille au pixel, moitié basse identique au repos au pixel près sur les deux
+barres, anneau réellement transparent à 100 px, template seulement au repos, 7 rendus
+distincts, icône effectivement posée sur le tray). 4 tests existants adaptés (ordre du
+menu de repos, action par défaut = Démarrer, flash vert → « à voir », échec → ERREUR
+sans flash). Le test qui parcourt les vraies classes de gestionnaires contre
+`PAIRES_FIN` est inchangé et vert. ⚠️ Le test de l'anneau a attrapé un vrai défaut :
+`CompositionMode_Clear` sans brosse n'efface rien (`drawEllipse` avec `NoBrush`) — la
+pastille était posée sans détourage.
+
+**Décisions prises à revoir** :
+- **Pas de flash gris sur un échec** : la pastille rouge persistante le remplace (un
+  gris de 3 s se rate). La spec ne décrivait le flash que pour le succès.
+- **Pastille « à voir » pour les 3 traitements** (CR, transcription, locuteurs) — la
+  maquette dit « un CR ou une transcription attend » ; l'identification des locuteurs
+  produit aussi un résultat. La fin d'un **enregistrement** ne pose pas de pastille
+  (flash vert inchangé de l'orchestrateur).
+- **« Ouvrir » = sélection d'une seule ligne** ; une sélection multiple ne vide rien.
+  Pas de pastille si la réunion est déjà affichée dans une fenêtre active à la fin du
+  job (sinon il faudrait re-sélectionner la ligne déjà sélectionnée).
+- **Durée de vie** : mémoire de session, comme l'état Échec du chantier 3.
+- **Action par défaut (gras)** : Démarrer au repos, Arrêter en réunion (maquette) — elle
+  était « Ouvrir debriefMeet » ; sous GNOME le clic gauche ouvre le menu de toute façon.
+- **macOS, barre de menus sombre** : l'icône à pastille n'étant plus un template, son
+  contour reste gris ardoise `TRAY_IDLE` et sera peu contrasté sur une barre sombre.
+  Pas de détection fiable de la couleur de la barre macOS ; non mesuré sur un vrai Mac.
+
+**Écarts à la maquette** (rendus comparés à `Tray` et `IconeTray`) :
+- Menus : **icônes Phosphor conservées** sur chaque ligne et **Quitter en rouge**
+  (style actuel, §8.8 debriefMeet-C) ; la maquette n'a ni l'un ni l'autre. Les fonds
+  colorés de l'entrée principale (bleu pâle sous Démarrer, rouge pâle sous Arrêter,
+  bleu sous Installer) et la couleur de texte de « Arrêter » / « Installer » ne sont
+  **pas reproductibles** par item dans un `QMenu` (QSS `QMenu::item` non ciblable,
+  police d'action écrasée par la feuille de style — essayé, sans effet) : rendus par
+  le gras de l'action par défaut et par l'icône teintée (stop `DANGER`, flèche
+  `ACCENT_INK`). L'en-tête « en cours » est gris (item inactif) comme la maquette.
+- Icônes : états actifs **pleins** (style actuel ; la maquette dessine des contours
+  colorés mais son texte dit « Rouge plein »). Pastille un peu plus petite et plus
+  intérieure que la maquette (r = 17 % du côté au lieu de 23 %, centrée dans l'icône
+  et non sur le coin du cadre) : l'icône n'a pas de marge hors du cadre, et plus bas
+  l'anneau rognait la moitié de la 4ᵉ barre — il n'en mord plus que le haut arrondi.
+- « Mise à jour : rien sur l'icône » : respecté.
+
+**Blocages / non fait** : rien de bloquant. **Non vérifié** : le rendu natif de
+l'icône dans la vraie barre de menus macOS (claire et sombre) et dans le bandeau
+GNOME, le menu exporté par DBusMenu (visibilité dynamique des entrées, chrono qui
+avance menu ouvert), le clic réel sur « Installer la mise à jour » jusqu'au
+téléchargement. Tout est rendu offscreen (Fusion).
