@@ -1,0 +1,679 @@
+"""Panneau de détail d'une réunion (volet droit, docs/54 §4.3 et §4.7).
+
+Le panneau **affiche** et **signale** ; il n'exécute rien. `ReunionView` lui pousse un
+`DetailReunion` (tout est déjà calculé, y compris la `BarreActions` de
+`actions_reunion.barre_actions`) et reçoit en retour la clé de l'action cliquée
+(`action_demandee`), le nouveau titre (`renommage_demande`) ou la demande
+d'association (`association_demandee`). Aucune lecture disque, aucun gestionnaire de
+job ici : le panneau se teste en cliquant et en regardant ce qu'il émet.
+"""
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QStackedWidget,
+    QTextBrowser,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from debrief_meet.core.markdown_html import convertir
+from debrief_meet.ui import actions_reunion as A
+from debrief_meet.ui.icones import icone_phosphor, icone_svg_teintee
+from debrief_meet.ui.menu_panneau import LigneMenu, construire_menu
+from debrief_meet.ui.status_pill import HistoryState
+from debrief_meet.ui.theme import C, MONO
+
+ONGLET_CR = "cr"
+ONGLET_TRANSCRIPTION = "tr"
+
+_NOTE_FICHIER = {
+    "darwin": "pièce jointe, Finder",
+    "win32": "pièce jointe, Explorateur",
+}.get(sys.platform, "pièce jointe, gestionnaire de fichiers")
+
+_MAX_PUCES_PARTICIPANTS = 8
+_DUREE_TOAST_MS = 3000
+
+
+@dataclass(frozen=True)
+class DetailReunion:
+    chemin: Path
+    titre: str
+    date_longue: str
+    duree: str
+    etat: HistoryState
+    barre: A.BarreActions
+    local: bool = False
+    texte_cr: str | None = None              # markdown du CR, None si absent
+    texte_transcription: str | None = None   # None si pas encore transcrite
+    fichier_cr: Path | None = None
+    fichier_transcription: Path | None = None
+    # BlueMind : None = interco non configurée (rien n'est affiché)
+    correspondances: int | None = None
+    associe: bool = False
+    participants: tuple[str, ...] = ()
+    # Prompts proposés par « Régénérer… » : (titre, contenu, est_actif)
+    prompts: tuple[tuple[str, str, bool], ...] = ()
+    regenerer: bool = False                  # Mistral configuré → « Régénérer… » possible
+    renommable: bool = True
+
+
+# ── Petits composants ────────────────────────────────────────────────────────────
+
+class _ZoneCliquable(QWidget):
+    """Conteneur cliquable (participants « Modifier », bouton « Associer… »)."""
+    clique = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 — override Qt
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.pos()):
+            self.clique.emit()
+        super().mouseReleaseEvent(event)
+
+
+def _style_primaire(nom: str, rayon: str) -> str:
+    return (
+        f"QPushButton#{nom} {{ background: {C.ACCENT}; color: #FFFFFF; border: none;"
+        f" border-radius: 0; border-top-left-radius: {rayon[0]}px; border-bottom-left-radius: {rayon[0]}px;"
+        f" border-top-right-radius: {rayon[1]}px; border-bottom-right-radius: {rayon[1]}px;"
+        f" height: 40px; padding: 0 18px; font-size: 14px; font-weight: 600; }}"
+        f"QPushButton#{nom}:hover {{ background: {C.ACCENT_INK}; }}"
+        f"QPushButton#{nom}:disabled {{ background: {C.INK200}; color: #FFFFFF; }}")
+
+
+def _style_secondaire(nom: str, rayon: tuple[int, int], bordure_droite: bool = True) -> str:
+    droite = "" if bordure_droite else " border-right: none;"
+    return (
+        f"QPushButton#{nom} {{ background: {C.SURFACE}; color: {C.INK900};"
+        f" border: 1px solid {C.BORDER_CONTROL};{droite} border-radius: 0;"
+        f" border-top-left-radius: {rayon[0]}px; border-bottom-left-radius: {rayon[0]}px;"
+        f" border-top-right-radius: {rayon[1]}px; border-bottom-right-radius: {rayon[1]}px;"
+        f" height: 38px; padding: 0 14px; font-size: 14px; font-weight: 500; }}"
+        f"QPushButton#{nom}:hover {{ border-color: {C.ACCENT}; color: {C.ACCENT_INK}; }}"
+        f"QPushButton#{nom}:disabled {{ color: {C.INK300}; }}")
+
+
+class BoutonScinde(QWidget):
+    """Bouton + flèche (split button) : clic = action directe, flèche = variantes."""
+    clique = Signal()
+    fleche_cliquee = Signal()
+
+    def __init__(self, nom: str, primaire: bool, icone: str | None = None,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._nom = nom
+        self._primaire = primaire
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.bouton = QPushButton(self)
+        self.bouton.setObjectName(f"{nom}Bouton")
+        self.bouton.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.bouton.setFixedHeight(40)
+        if icone:
+            self.bouton.setIcon(icone_svg_teintee(icone_phosphor(icone), C.INK600, 16))
+            self.bouton.setIconSize(QSize(16, 16))
+        self.bouton.clicked.connect(self.clique)
+        lay.addWidget(self.bouton)
+        self.fleche = QPushButton(self)
+        self.fleche.setObjectName(f"{nom}Fleche")
+        self.fleche.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.fleche.setFixedSize(36 if primaire else 32, 40)
+        teinte = "#FFFFFF" if primaire else C.INK600
+        self.fleche.setIcon(icone_svg_teintee(icone_phosphor("caret-down"), teinte, 12))
+        self.fleche.setIconSize(QSize(12, 12))
+        self.fleche.clicked.connect(self.fleche_cliquee)
+        lay.addWidget(self.fleche)
+        self.definir("", True, "", False)
+
+    def definir(self, libelle: str, actif: bool, tooltip: str, avec_fleche: bool) -> None:
+        self.bouton.setText(libelle)
+        self.bouton.setEnabled(actif)
+        self.bouton.setToolTip(tooltip)
+        self.fleche.setVisible(avec_fleche)
+        self.fleche.setEnabled(actif)
+        nb, nf = self.bouton.objectName(), self.fleche.objectName()
+        if self._primaire:
+            style = _style_primaire(nb, (8, 0) if avec_fleche else (8, 8)) + (
+                f"QPushButton#{nf} {{ background: {C.ACCENT}; border: none;"
+                f" border-left: 1px solid rgba(255,255,255,0.35); border-radius: 0;"
+                f" border-top-right-radius: 8px; border-bottom-right-radius: 8px; }}"
+                f"QPushButton#{nf}:hover {{ background: {C.ACCENT_INK}; }}"
+                f"QPushButton#{nf}:disabled {{ background: {C.INK200}; }}")
+        else:
+            style = _style_secondaire(nb, (8, 0) if avec_fleche else (8, 8),
+                                      bordure_droite=not avec_fleche) + (
+                f"QPushButton#{nf} {{ background: {C.SURFACE}; border: 1px solid {C.BORDER_CONTROL};"
+                f" border-radius: 0; border-top-right-radius: 8px; border-bottom-right-radius: 8px; }}"
+                f"QPushButton#{nf}:hover {{ border-color: {C.ACCENT}; }}")
+        self.setStyleSheet(style)
+
+
+def _bouton_icone(icone: str, tooltip: str, parent: QWidget) -> QPushButton:
+    bouton = QPushButton(parent)
+    bouton.setObjectName("boutonIconePanneau")
+    bouton.setToolTip(tooltip)
+    bouton.setAccessibleName(tooltip)
+    bouton.setCursor(Qt.CursorShape.PointingHandCursor)
+    bouton.setFixedSize(40, 40)
+    bouton.setIcon(icone_svg_teintee(icone_phosphor(icone), C.INK600, 18))
+    bouton.setIconSize(QSize(18, 18))
+    bouton.setStyleSheet(
+        f"QPushButton#boutonIconePanneau {{ background: {C.SURFACE}; border: 1px solid {C.BORDER_CONTROL};"
+        f" border-radius: 8px; padding: 0; }}"
+        f"QPushButton#boutonIconePanneau:hover {{ border-color: {C.ACCENT}; }}")
+    return bouton
+
+
+def _indicateur(parent: QWidget) -> QPushButton:
+    """Indicateur orange « … en cours » : un état, pas un bouton (aucun clic, aucun
+    focus) — `QPushButton` seulement pour porter l'icône à côté du texte."""
+    indicateur = QPushButton(parent)
+    indicateur.setObjectName("indicateurEnCours")
+    indicateur.setFixedHeight(40)
+    indicateur.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    indicateur.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    indicateur.setIcon(icone_svg_teintee(icone_phosphor("arrows-clockwise"), C.JOB_INK, 16))
+    indicateur.setIconSize(QSize(16, 16))
+    indicateur.setStyleSheet(
+        f"QPushButton#indicateurEnCours {{ background: {C.JOB_BG}; color: {C.JOB_INK}; border: none;"
+        f" border-radius: 8px; padding: 0 16px; font-size: 14px; font-weight: 600; }}")
+    return indicateur
+
+
+def _lien(texte: str, parent: QWidget) -> QPushButton:
+    bouton = QPushButton(texte, parent)
+    bouton.setObjectName("lienPanneau")
+    bouton.setCursor(Qt.CursorShape.PointingHandCursor)
+    bouton.setStyleSheet(
+        f"QPushButton#lienPanneau {{ background: transparent; border: none; color: {C.ACCENT_INK};"
+        f" font-size: 13px; font-weight: 400; padding: 0 10px; height: 34px; }}"
+        f"QPushButton#lienPanneau:hover {{ color: {C.ACCENT}; text-decoration: underline; }}")
+    return bouton
+
+
+class _Onglet(QPushButton):
+    def __init__(self, texte: str, parent: QWidget | None = None) -> None:
+        super().__init__(texte, parent)
+        self.setObjectName("ongletPanneau")
+        self.setCheckable(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(40)
+        self.definir_disponible(True)
+
+    def definir_disponible(self, dispo: bool) -> None:
+        self._dispo = dispo
+        repos = C.INK600 if dispo else C.INK300
+        self.setStyleSheet(
+            f"QPushButton#ongletPanneau {{ background: transparent; border: none;"
+            f" border-bottom: 2px solid transparent; border-radius: 0; padding: 0 14px;"
+            f" font-size: 14px; font-weight: 500; color: {repos}; }}"
+            f"QPushButton#ongletPanneau:checked {{ border-bottom-color: {C.ACCENT};"
+            f" font-weight: 600; color: {C.INK900}; }}")
+
+
+# ── Panneau ──────────────────────────────────────────────────────────────────────
+
+class PanneauReunion(QWidget):
+    action_demandee = Signal(str, object)     # (clé actions_reunion, argument)
+    renommage_demande = Signal(str)
+    association_demandee = Signal()
+    ouverture_demandee = Signal(object)       # Path du fichier à ouvrir dans l'éditeur
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._detail: DetailReunion | None = None
+        self._onglet = ONGLET_CR
+        self._construire()
+
+    # ── Construction ──
+    def _construire(self) -> None:
+        racine = QVBoxLayout(self)
+        racine.setContentsMargins(36, 28, 36, 28)
+        racine.setSpacing(20)
+
+        # En-tête : titre + crayon, ou champ de renommage
+        entete = QVBoxLayout()
+        entete.setSpacing(8)
+        ligne_titre = QHBoxLayout()
+        ligne_titre.setSpacing(8)
+        self._titre = QLabel(self)
+        self._titre.setWordWrap(True)
+        self._titre.setStyleSheet(f"font-size: 22px; font-weight: 700; color: {C.INK900};")
+        ligne_titre.addWidget(self._titre, 0)
+        self._crayon = QToolButton(self)
+        self._crayon.setObjectName("crayonRenommer")
+        self._crayon.setToolTip("Renommer la réunion (F2)")
+        self._crayon.setAccessibleName("Renommer la réunion")
+        self._crayon.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._crayon.setIcon(icone_svg_teintee(icone_phosphor("pencil-simple"), C.INK500, 16))
+        self._crayon.setIconSize(QSize(16, 16))
+        self._crayon.setFixedSize(32, 32)
+        self._crayon.clicked.connect(self.commencer_renommage)
+        ligne_titre.addWidget(self._crayon, 0, Qt.AlignmentFlag.AlignVCenter)
+        ligne_titre.addStretch(1)
+        self._zone_titre = QWidget(self)
+        self._zone_titre.setLayout(ligne_titre)
+        ligne_titre.setContentsMargins(0, 0, 0, 0)
+        entete.addWidget(self._zone_titre)
+
+        self._zone_renommage = QWidget(self)
+        lay_r = QVBoxLayout(self._zone_renommage)
+        lay_r.setContentsMargins(0, 0, 0, 0)
+        lay_r.setSpacing(6)
+        champs = QHBoxLayout()
+        champs.setSpacing(6)
+        self.champ_titre = QLineEdit(self._zone_renommage)
+        self.champ_titre.setObjectName("champRenommage")
+        self.champ_titre.setAccessibleName("Titre de la réunion")
+        self.champ_titre.setFixedHeight(40)
+        self.champ_titre.setMaximumWidth(540)
+        self.champ_titre.setStyleSheet(
+            f"QLineEdit#champRenommage {{ background: {C.SURFACE}; border: 2px solid {C.ACCENT};"
+            f" border-radius: 8px; padding: 0 10px; font-size: 20px; font-weight: 700; color: {C.INK900}; }}")
+        self.champ_titre.returnPressed.connect(self.valider_renommage)
+        echap = QShortcut(QKeySequence(Qt.Key.Key_Escape), self.champ_titre)
+        echap.setContext(Qt.ShortcutContext.WidgetShortcut)
+        echap.activated.connect(self.annuler_renommage)
+        champs.addWidget(self.champ_titre, 1)
+        self.bouton_valider = QPushButton(self._zone_renommage)
+        self.bouton_valider.setObjectName("validerRenommage")
+        self.bouton_valider.setAccessibleName("Valider le nouveau titre")
+        self.bouton_valider.setToolTip("Valider le nouveau titre")
+        self.bouton_valider.setFixedSize(40, 40)
+        self.bouton_valider.setIcon(icone_svg_teintee(icone_phosphor("check"), "#FFFFFF", 16))
+        self.bouton_valider.setStyleSheet(
+            f"QPushButton#validerRenommage {{ background: {C.ACCENT}; border: none; border-radius: 8px; padding: 0; }}")
+        self.bouton_valider.clicked.connect(self.valider_renommage)
+        champs.addWidget(self.bouton_valider)
+        self.bouton_annuler = QPushButton(self._zone_renommage)
+        self.bouton_annuler.setObjectName("annulerRenommage")
+        self.bouton_annuler.setAccessibleName("Annuler")
+        self.bouton_annuler.setToolTip("Annuler")
+        self.bouton_annuler.setFixedSize(40, 40)
+        self.bouton_annuler.setIcon(icone_svg_teintee(icone_phosphor("x"), C.INK600, 14))
+        self.bouton_annuler.setStyleSheet(
+            f"QPushButton#annulerRenommage {{ background: {C.SURFACE}; border: 1px solid {C.BORDER_CONTROL};"
+            f" border-radius: 8px; padding: 0; }}")
+        self.bouton_annuler.clicked.connect(self.annuler_renommage)
+        champs.addWidget(self.bouton_annuler)
+        champs.addStretch(0)
+        lay_r.addLayout(champs)
+        aide = QLabel("Entrée pour valider, Échap pour annuler. Le dossier de la réunion est "
+                      "renommé aussi. Impossible pendant un enregistrement.", self._zone_renommage)
+        aide.setWordWrap(True)
+        aide.setStyleSheet(f"color: {C.INK600}; font-size: 12px;")
+        lay_r.addWidget(aide)
+        self._zone_renommage.hide()
+        entete.addWidget(self._zone_renommage)
+
+        self._date = QLabel(self)
+        self._date.setStyleSheet(f"font-family: '{MONO}'; font-size: 13px; color: {C.INK600};")
+        entete.addWidget(self._date)
+
+        self._zone_bluemind = QWidget(self)
+        self._lay_bluemind = QHBoxLayout(self._zone_bluemind)
+        self._lay_bluemind.setContentsMargins(0, 4, 0, 0)
+        self._lay_bluemind.setSpacing(6)
+        entete.addWidget(self._zone_bluemind)
+        racine.addLayout(entete)
+
+        # Barre d'actions
+        barre = QHBoxLayout()
+        barre.setSpacing(8)
+        self.principale = BoutonScinde("principale", primaire=True, parent=self)
+        self.principale.clique.connect(self._sur_principale)
+        self.principale.fleche_cliquee.connect(
+            lambda: self._ouvrir_menu(self.menu_principale(), self.principale))
+        barre.addWidget(self.principale)
+        self.en_cours = _indicateur(self)
+        barre.addWidget(self.en_cours)
+        self.copie = BoutonScinde("copieTranscription", primaire=False, icone="copy", parent=self)
+        self.copie.definir("Copier la transcription", True, "Copier la transcription (texte brut)", True)
+        self.copie.clique.connect(lambda: self.action_demandee.emit(A.COPIER_TRANSCRIPTION, None))
+        self.copie.fleche_cliquee.connect(lambda: self._ouvrir_menu(self.menu_copie(), self.copie))
+        barre.addWidget(self.copie)
+        self.locuteurs = QPushButton(self)
+        self.locuteurs.setObjectName("boutonLocuteurs")
+        self.locuteurs.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.locuteurs.setFixedHeight(40)
+        self.locuteurs.setIcon(icone_svg_teintee(icone_phosphor("users"), C.INK600, 16))
+        self.locuteurs.setStyleSheet(_style_secondaire("boutonLocuteurs", (8, 8)))
+        self.locuteurs.clicked.connect(self._sur_locuteurs)
+        barre.addWidget(self.locuteurs)
+        self.locuteurs_en_cours = _indicateur(self)
+        self.locuteurs_en_cours.setText(A.LIBELLE_IDENTIFICATION)
+        barre.addWidget(self.locuteurs_en_cours)
+        self.dossier = _bouton_icone("folder", "Ouvrir le dossier", self)
+        self.dossier.clicked.connect(lambda: self.action_demandee.emit(A.OUVRIR_DOSSIER, None))
+        barre.addWidget(self.dossier)
+        self.plus = _bouton_icone("dots-three", "Autres actions", self)
+        self.plus.clicked.connect(lambda: self._ouvrir_menu(self.menu_plus(), self.plus))
+        barre.addWidget(self.plus)
+        self.toast = QLabel(self)
+        self.toast.setStyleSheet(f"color: {C.SUCCESS_INK}; font-size: 13px; padding-left: 4px;")
+        self.toast.hide()
+        barre.addWidget(self.toast)
+        self._timer_toast = QTimer(self)
+        self._timer_toast.setSingleShot(True)
+        self._timer_toast.timeout.connect(self.toast.hide)
+        barre.addStretch(1)
+        racine.addLayout(barre)
+
+        # Onglets
+        zone_onglets = QWidget(self)
+        zone_onglets.setObjectName("zoneOnglets")
+        zone_onglets.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        zone_onglets.setStyleSheet(f"QWidget#zoneOnglets {{ border-bottom: 1px solid {C.BORDER}; }}")
+        onglets = QHBoxLayout(zone_onglets)
+        onglets.setContentsMargins(0, 0, 0, 0)
+        onglets.setSpacing(4)
+        self.onglet_cr = _Onglet("Compte-rendu", self)
+        self.onglet_cr.clicked.connect(lambda: self.choisir_onglet(ONGLET_CR))
+        onglets.addWidget(self.onglet_cr)
+        self.onglet_tr = _Onglet("Transcription", self)
+        self.onglet_tr.clicked.connect(lambda: self.choisir_onglet(ONGLET_TRANSCRIPTION))
+        onglets.addWidget(self.onglet_tr)
+        onglets.addStretch(1)
+        self.regenerer = _lien("Régénérer…", self)
+        self.regenerer.clicked.connect(lambda: self._ouvrir_menu(self.menu_regenerer(), self.regenerer))
+        onglets.addWidget(self.regenerer, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.editeur = _lien("Ouvrir dans l'éditeur", self)
+        self.editeur.clicked.connect(self._sur_editeur)
+        onglets.addWidget(self.editeur, 0, Qt.AlignmentFlag.AlignVCenter)
+        racine.addWidget(zone_onglets)
+
+        # Aperçu / état vide
+        self._pile = QStackedWidget(self)
+        self.apercu = QTextBrowser(self)
+        self.apercu.setObjectName("apercuPanneau")
+        self.apercu.setOpenExternalLinks(True)
+        self.apercu.document().setDocumentMargin(18)
+        self.apercu.setStyleSheet(
+            f"QTextBrowser#apercuPanneau {{ background: {C.SUNKEN}; border: 1px solid {C.BORDER_SOFT};"
+            f" border-radius: 10px; padding: 2px 6px; font-size: 14px; color: {C.INK700}; }}")
+        self._pile.addWidget(self.apercu)
+        self._vide = QWidget(self)
+        self._vide.setObjectName("videPanneau")
+        self._vide.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._vide.setStyleSheet(
+            f"QWidget#videPanneau {{ border: 1px dashed {C.BORDER_CONTROL}; border-radius: 10px; }}")
+        lay_vide = QVBoxLayout(self._vide)
+        lay_vide.setContentsMargins(24, 40, 24, 40)
+        lay_vide.setSpacing(8)
+        lay_vide.addStretch(1)
+        self.vide_titre = QLabel(self._vide)
+        self.vide_titre.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.vide_titre.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {C.INK900}; border: none;")
+        lay_vide.addWidget(self.vide_titre)
+        self.vide_texte = QLabel(self._vide)
+        self.vide_texte.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.vide_texte.setWordWrap(True)
+        # Largeur FIXE : un QLabel à retour à la ligne centré sous une largeur maximale
+        # calcule mal sa hauteur et se fait rogner (constaté au rendu offscreen).
+        self.vide_texte.setFixedWidth(420)
+        self.vide_texte.setStyleSheet(f"font-size: 14px; color: {C.INK600}; border: none;")
+        lay_vide.addWidget(self.vide_texte, 0, Qt.AlignmentFlag.AlignHCenter)
+        lay_vide.addStretch(1)
+        self._pile.addWidget(self._vide)
+        racine.addWidget(self._pile, 1)
+
+    # ── Affichage ──
+    def detail(self) -> DetailReunion | None:
+        return self._detail
+
+    def afficher(self, detail: DetailReunion, onglet: str | None = None) -> None:
+        """Affiche `detail`. `onglet` choisi par l'appelant au changement de réunion ;
+        None (rechargement de la même réunion) garde l'onglet courant."""
+        meme_reunion = self._detail is not None and self._detail.chemin == detail.chemin
+        self._detail = detail
+        if not meme_reunion and self.renommage_en_cours():
+            self.annuler_renommage()
+        self._titre.setText(detail.titre)
+        self._crayon.setEnabled(detail.renommable)
+        self._date.setText(f"{detail.date_longue} · {detail.duree}")
+        self._peindre_bluemind(detail)
+        self._peindre_barre(detail.barre)
+        if onglet is not None:
+            self._onglet = onglet
+        self.choisir_onglet(self._onglet)
+
+    def _peindre_bluemind(self, detail: DetailReunion) -> None:
+        while self._lay_bluemind.count():
+            item = self._lay_bluemind.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                # Détaché tout de suite : `deleteLater` n'agit qu'au retour à la boucle
+                # d'événements, l'ancien widget resterait peint sous le nouveau d'ici là.
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+        self._zone_bluemind.setVisible(detail.correspondances is not None or detail.associe)
+        if detail.associe:
+            zone = _ZoneCliquable(self._zone_bluemind)
+            zone.setObjectName("participantsAssocies")
+            zone.setToolTip("Changer l'événement associé")
+            zone.setAccessibleName("Changer l'événement associé")
+            lay = QHBoxLayout(zone)
+            lay.setContentsMargins(0, 4, 6, 4)
+            lay.setSpacing(6)
+            icone = QLabel(zone)
+            icone.setPixmap(icone_svg_teintee(icone_phosphor("calendar-check"), C.ACCENT, 15).pixmap(15, 15))
+            lay.addWidget(icone)
+            noms = list(detail.participants)
+            for nom in noms[:_MAX_PUCES_PARTICIPANTS]:
+                puce = QLabel(nom, zone)
+                puce.setStyleSheet(
+                    f"background: {C.DIVIDER}; color: {C.INK700}; border-radius: 10px;"
+                    f" padding: 3px 10px; font-size: 12px;")
+                lay.addWidget(puce)
+            if len(noms) > _MAX_PUCES_PARTICIPANTS:
+                reste = QLabel(f"+{len(noms) - _MAX_PUCES_PARTICIPANTS}", zone)
+                reste.setStyleSheet(f"color: {C.INK600}; font-size: 12px;")
+                lay.addWidget(reste)
+            modifier = QLabel("Modifier", zone)
+            modifier.setStyleSheet(f"color: {C.ACCENT_INK}; font-size: 12px;")
+            lay.addWidget(modifier)
+            zone.clique.connect(self.association_demandee)
+            self._lay_bluemind.addWidget(zone)
+        elif detail.correspondances:
+            zone = _ZoneCliquable(self._zone_bluemind)
+            zone.setObjectName("boutonAssocier")
+            zone.setFixedHeight(30)
+            zone.setStyleSheet(
+                f"QWidget#boutonAssocier {{ background: {C.SURFACE}; border: 1px dashed {C.INK200};"
+                f" border-radius: 15px; }}")
+            lay = QHBoxLayout(zone)
+            lay.setContentsMargins(10, 0, 12, 0)
+            lay.setSpacing(6)
+            icone = QLabel(zone)
+            icone.setPixmap(icone_svg_teintee(icone_phosphor("calendar-plus"), C.ACCENT_INK, 14).pixmap(14, 14))
+            lay.addWidget(icone)
+            texte = QLabel("Associer à un événement BlueMind", zone)
+            texte.setStyleSheet(f"color: {C.ACCENT_INK}; font-size: 13px; border: none;")
+            lay.addWidget(texte)
+            n = detail.correspondances
+            compte = QLabel(f"· {n} correspond" + ("ent" if n > 1 else ""), zone)
+            compte.setStyleSheet(f"color: {C.INK600}; font-size: 12px; border: none;")
+            lay.addWidget(compte)
+            zone.clique.connect(self.association_demandee)
+            self._lay_bluemind.addWidget(zone)
+        else:
+            self._zone_bluemind.setVisible(False)
+        self._lay_bluemind.addStretch(1)
+
+    def _peindre_barre(self, barre: A.BarreActions) -> None:
+        p = barre.principale
+        self.principale.setVisible(p is not None)
+        if p is not None:
+            self.principale.definir(p.libelle, p.actif, p.tooltip, bool(p.variantes))
+        self.en_cours.setVisible(barre.en_cours is not None)
+        if barre.en_cours:
+            self.en_cours.setText(barre.en_cours)
+        self.copie.setVisible(barre.copier_transcription)
+        self.locuteurs.setVisible(barre.locuteurs is not None)
+        if barre.locuteurs is not None:
+            self.locuteurs.setText(barre.locuteurs.libelle)
+        self.locuteurs_en_cours.setVisible(barre.locuteurs_en_cours)
+
+    def choisir_onglet(self, onglet: str) -> None:
+        self._onglet = onglet
+        d = self._detail
+        self.onglet_cr.setChecked(onglet == ONGLET_CR)
+        self.onglet_tr.setChecked(onglet == ONGLET_TRANSCRIPTION)
+        if d is None:
+            return
+        self.onglet_cr.definir_disponible(d.texte_cr is not None)
+        self.onglet_tr.definir_disponible(d.texte_transcription is not None)
+        self.regenerer.setVisible(onglet == ONGLET_CR and d.texte_cr is not None and d.regenerer)
+        if onglet == ONGLET_CR:
+            texte, fichier = d.texte_cr, d.fichier_cr
+        else:
+            texte, fichier = d.texte_transcription, d.fichier_transcription
+        self.editeur.setVisible(texte is not None and fichier is not None)
+        if texte is not None:
+            if onglet == ONGLET_CR:
+                self.apercu.setHtml(convertir(texte))
+            else:
+                self.apercu.setPlainText(texte)
+            self._pile.setCurrentWidget(self.apercu)
+        else:
+            titre, corps = textes_vides(d, onglet)
+            self.vide_titre.setText(titre)
+            self.vide_texte.setText(corps)
+            # Hauteur posée à la main : aligné dans son layout, un QLabel à retour à la
+            # ligne reçoit sa hauteur d'une seule ligne et se fait rogner.
+            self.vide_texte.setFixedHeight(self.vide_texte.heightForWidth(420))
+            self._pile.setCurrentWidget(self._vide)
+
+    def onglet(self) -> str:
+        return self._onglet
+
+    def afficher_toast(self, texte: str) -> None:
+        self.toast.setText(f"✓  {texte}")
+        self.toast.show()
+        self._timer_toast.start(_DUREE_TOAST_MS)
+
+    # ── Menus (construits à la demande, à partir du détail courant) ──
+    def _ouvrir_menu(self, menu, ancre: QWidget) -> None:
+        if menu is None:
+            return
+        menu.exec(ancre.mapToGlobal(QPoint(0, ancre.height() + 6)))
+
+    def menu_principale(self):
+        p = self._detail.barre.principale if self._detail else None
+        if p is None or not p.variantes:
+            return None
+        return construire_menu([
+            LigneMenu(v.libelle, lambda v=v: self.action_demandee.emit(v.cle, v.argument), note=v.note)
+            for v in p.variantes], self)
+
+    def menu_copie(self):
+        return construire_menu([
+            LigneMenu("Texte", lambda: self.action_demandee.emit(A.COPIER_TRANSCRIPTION, None),
+                      note="à coller n'importe où"),
+            LigneMenu("Fichier transcription.md", lambda: self.action_demandee.emit(A.COPIER_FICHIER, None),
+                      note=_NOTE_FICHIER),
+        ], self)
+
+    def menu_plus(self):
+        if self._detail is None:
+            return None
+        return construire_menu([
+            LigneMenu(e.libelle, lambda e=e: self.action_demandee.emit(e.cle, None),
+                      note=e.raccourci, note_mono=True, danger=e.danger, actif=e.actif,
+                      separateur_avant=e.separateur_avant)
+            for e in self._detail.barre.menu], self)
+
+    def menu_regenerer(self):
+        if self._detail is None or not self._detail.prompts:
+            return None
+        return construire_menu([
+            LigneMenu(titre or "Sans titre",
+                      lambda c=(None if actif else contenu): self.action_demandee.emit(A.GENERER_CR, c),
+                      note="par défaut" if actif else "")
+            for titre, contenu, actif in self._detail.prompts], self)
+
+    # ── Clics ──
+    def _sur_principale(self) -> None:
+        p = self._detail.barre.principale if self._detail else None
+        if p is not None and p.actif:
+            self.action_demandee.emit(p.cle, p.argument)
+
+    def _sur_locuteurs(self) -> None:
+        b = self._detail.barre.locuteurs if self._detail else None
+        if b is not None:
+            self.action_demandee.emit(b.cle, None)
+
+    def _sur_editeur(self) -> None:
+        d = self._detail
+        if d is None:
+            return
+        fichier = d.fichier_cr if self._onglet == ONGLET_CR else d.fichier_transcription
+        if fichier is not None:
+            self.ouverture_demandee.emit(fichier)
+
+    # ── Renommage en place (docs/54 §4.7) ──
+    def renommage_en_cours(self) -> bool:
+        return not self._zone_renommage.isHidden()
+
+    def commencer_renommage(self) -> None:
+        if self._detail is None or not self._detail.renommable:
+            return
+        self.champ_titre.setText(self._detail.titre)
+        self._zone_titre.hide()
+        self._zone_renommage.show()
+        self.champ_titre.setFocus()
+        self.champ_titre.selectAll()
+
+    def annuler_renommage(self) -> None:
+        self._zone_renommage.hide()
+        self._zone_titre.show()
+
+    def valider_renommage(self) -> None:
+        if not self.renommage_en_cours():
+            return
+        nouveau = self.champ_titre.text().strip()
+        self.annuler_renommage()
+        if self._detail is not None and nouveau and nouveau != self._detail.titre:
+            self.renommage_demande.emit(nouveau)
+
+
+def textes_vides(d: DetailReunion, onglet: str) -> tuple[str, str]:
+    """Titre et texte de l'état vide de l'aperçu (libellés de la maquette)."""
+    if onglet == ONGLET_CR:
+        if d.etat is HistoryState.CR_EN_COURS:
+            return ("Le compte-rendu arrive",
+                    "Mistral rédige le CR. Vous pouvez renommer ou associer la réunion pendant ce temps.")
+        if d.texte_transcription is not None:
+            return ("Pas encore de compte-rendu",
+                    "Générez-le avec le bouton ci-dessus : le modèle par défaut est utilisé, "
+                    "la flèche permet d'en choisir un autre.")
+        return ("Pas encore de compte-rendu", "Transcrivez d'abord la réunion.")
+    if d.etat is HistoryState.TRANSCRIPTION_EN_COURS:
+        return ("Transcription en cours…",
+                "Le texte s'affichera ici à la fin. Vous pouvez renommer, associer ou travailler "
+                "sur une autre réunion pendant ce temps.")
+    if d.local:
+        return ("Pas encore de transcription",
+                "L'audio de la réunion est conservé. « Transcrire » la lance sur cet ordinateur, "
+                "puis vous pourrez générer le CR.")
+    return ("Pas encore de transcription",
+            "L'audio de la réunion est conservé. « Transcrire » l'envoie à Mistral, "
+            "puis vous pourrez générer le CR.")
+

@@ -1,20 +1,23 @@
-"""Modèle de table des réunions (Historique, refonte design). Il servait aussi
-l'onglet Journal (classe paramétrée par `est_reunion`) jusqu'au retrait de la
-Dictée et du Journal (docs/54 §5).
+"""Modèle des réunions (liste de la refonte docs/54 §4.2).
 
 Les valeurs affichées sont précalculées à `recharger()` (une passe disque par
 ligne), pas recalculées à chaque `data()` — cf. l'ancienne `FenetreHistorique`
 qui construisait déjà les lignes une seule fois par rechargement.
+
+Le modèle garde des colonnes (type, titre, date, durée, état) : la liste n'en peint
+qu'une (`liste_reunions.DelegueLigneReunion` lit `ROLE_LIGNE`), mais le filtre de
+recherche vise la colonne titre et les tests lisent chaque valeur par sa colonne.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QFont
 
+from debrief_meet.core.bluemind import association as bluemind_association
 from debrief_meet.core.fichiers import (
     chemin_cr_mistral,
     chemin_locuteurs,
@@ -29,48 +32,55 @@ from debrief_meet.core.fichiers import (
     transcription_en_attente,
 )
 from debrief_meet.ui.chrono import formater_chrono
+from debrief_meet.ui.dates_fr import GROUPE_EN_COURS, date_courte, groupe_periode, titre_par_defaut
 from debrief_meet.ui.icones import icone_phosphor, icone_svg_teintee
 from debrief_meet.ui.status_pill import HistoryState
-from debrief_meet.ui.theme import C, MONO, SANS
+from debrief_meet.ui.theme import C, SANS
 
-# Polices/couleurs des colonnes texte (CHANGELOG_v2 §1, « polices des lignes
-# d'historique ») — lues par `TexteLigneDelegate` (Qt.FontRole/Qt.ForegroundRole).
 _FONT_TITRE = QFont(SANS, 13.5, QFont.Weight.Bold)
-_FONT_MONO = QFont(MONO, 12)
-_COULEUR_SECONDAIRE = QColor(C.INK500)
 
 # Rôle custom : chemin du fichier associé à la ligne (toutes colonnes). `Qt.UserRole`
-# reste réservé à `HistoryState` sur la colonne état (contrat de `StatusPillDelegate`).
+# reste réservé à `HistoryState` sur la colonne état.
 ROLE_CHEMIN = Qt.ItemDataRole.UserRole + 1
+# La ligne complète (`_LigneReunion`) — ce que peint le délégué de la liste.
+ROLE_LIGNE = Qt.ItemDataRole.UserRole + 2
+# Groupe par période (« Cette semaine »…) — calculé au rechargement.
+ROLE_GROUPE = Qt.ItemDataRole.UserRole + 3
 
-COLS_REUNIONS = ("type", "titre", "date", "durée", "état", "calendrier", "actions")
+COLS_REUNIONS = ("type", "titre", "date", "durée", "état")
 
-_ENTETES_REUNIONS = ("", "TITRE", "DATE", "DURÉE", "ÉTAT", "", "")
+_ENTETES_REUNIONS = ("", "TITRE", "DATE", "DURÉE", "ÉTAT")
 
-# Colonne 0 pendant un traitement **a posteriori** sur la réunion (≠ ligne « en
-# cours », qui est l'enregistrement live et garde son micro) : l'icône « réunion »
-# cède la place à celle de l'opération qui tourne, teintée `C.JOB`. Une entrée par
-# valeur de `GestionnaireDiarization.type_job_en_cours()`, plus `JOB_CR_MISTRAL` que
-# la vue passe pour le gestionnaire Mistral (qui n'a pas de type, il n'a qu'un job).
+# Icône de la ligne pendant un traitement **a posteriori** sur la réunion (≠ ligne
+# « en cours », qui est l'enregistrement live) : l'icône « réunion » cède la place à
+# celle de l'opération qui tourne, teintée `C.JOB` (comportement du 2026-08-24). Une
+# entrée par valeur de `GestionnaireDiarization.type_job_en_cours()`, plus
+# `JOB_CR_MISTRAL` que la vue passe pour le gestionnaire Mistral.
 JOB_CR_MISTRAL = "cr_mistral"
 JOB_AUTRE = "autre"  # un job tourne mais son type n'est pas connu ici
 _ICONES_JOB = {
-    "transcription": "file-text",     # = _ICONE_TRANSCRIRE de reunion_view
-    "diarization": "users",           # = _ICONE_GENERER
-    JOB_CR_MISTRAL: "notebook",       # = _ICONE_CR_MISTRAL
+    "transcription": "file-text",
+    "diarization": "users",
+    JOB_CR_MISTRAL: "notebook",
 }
 # Type inconnu (un job ajouté sans passer par ici) : l'orange et le mouvement de sens
 # général valent mieux que l'icône « réunion » qui mentirait sur l'inactivité.
 _ICONE_JOB_AUTRE = "arrows-clockwise"
 _TOOLTIPS_JOB = {
     "transcription": "Transcription en cours…",
-    "diarization": "Génération des locuteurs en cours…",
+    "diarization": "Identification des locuteurs en cours…",
     JOB_CR_MISTRAL: "Génération du CR en cours…",
 }
+# L'état affiché (pastille) suit le job quand il change le livrable de la réunion. Les
+# locuteurs, eux, ne changent pas l'état : seule l'icône le dit (maquette).
+_ETATS_JOB = {
+    "transcription": HistoryState.TRANSCRIPTION_EN_COURS,
+    JOB_CR_MISTRAL: HistoryState.CR_EN_COURS,
+}
+ICONE_REUNION = "users-three"
 
 COL_TITRE_REUNION = 1
-COL_CALENDRIER_REUNION = 5  # DESIGN.md §8.6.2 — colonne dédiée, sortie de la rangée d'actions
-COL_ACTIONS_REUNION = 6
+COL_ETAT_REUNION = 4
 
 
 @dataclass
@@ -84,11 +94,16 @@ class _LigneReunion:
     audio: list[Path]
     locuteurs: bool
     en_attente: bool
-    cr_disponible: bool = False  # CR généré par une IA externe (Mistral) — <stem>_CR.md
+    cr_disponible: bool = False  # CR généré par Mistral — `CR.md`
     en_cours: bool = False  # ligne live insérée en tête pendant l'enregistrement (pas de fichier réel)
+    debut: datetime | None = None
+    duree_s: int | None = None
+    associe: bool = False    # `bluemind.json` présent (filtre « Non associées »)
+    groupe: str = ""
+    type_job: str | None = None  # job a posteriori sur CETTE réunion (posé par le modèle)
 
 
-def _construire_ligne_reunion(chemin: Path) -> _LigneReunion:
+def _construire_ligne_reunion(chemin: Path, aujourdhui: date | None = None) -> _LigneReunion:
     dh = date_heure_reunion(chemin)
     titre = titre_reunion(chemin)
     duree_secondes = duree_reunion(chemin)
@@ -97,12 +112,10 @@ def _construire_ligne_reunion(chemin: Path) -> _LigneReunion:
     en_attente = transcription_en_attente(chemin)
     cr_disponible = chemin_cr_mistral(chemin).exists()
 
-    # Priorité : le CR (livrable final d'une IA externe) prime sur l'état du pipeline
-    # de transcription/locuteurs.
+    # Le CR (livrable final) prime ; une transcription locale identifiée par locuteurs
+    # reste « Transcrit » (les locuteurs se lisent dans le panneau, pas dans la pastille).
     if cr_disponible:
         etat = HistoryState.CR_DISPONIBLE
-    elif locuteurs:
-        etat = HistoryState.LOCUTEURS
     elif en_attente:
         etat = HistoryState.AUDIO_SEUL
     else:
@@ -110,46 +123,55 @@ def _construire_ligne_reunion(chemin: Path) -> _LigneReunion:
 
     return _LigneReunion(
         chemin=chemin,
-        titre_affiche=titre or (dh.strftime("%d/%m/%Y %H:%M") if dh else chemin.parent.name),
+        titre_affiche=titre or (titre_par_defaut(dh) if dh else chemin.parent.name),
         titre_brut=titre or "",
-        date_texte=dh.strftime("%d/%m/%Y · %H:%M") if dh else "—",
+        date_texte=date_courte(dh),
         duree_texte=formater_duree(duree_secondes),
         etat=etat,
         audio=audio,
         locuteurs=locuteurs,
         en_attente=en_attente,
         cr_disponible=cr_disponible,
+        debut=dh,
+        duree_s=duree_secondes,
+        associe=bluemind_association.existe(chemin),
+        groupe=groupe_periode(dh, aujourdhui or date.today()),
     )
 
 
 def _construire_ligne_en_cours(secondes: int) -> _LigneReunion:
-    """Ligne « Réunion en cours » (CHANGELOG_v2 §3) — pas de fichier réel, chemin
-    sentinelle jamais déréférencé (actions désactivées, ligne non sélectionnable)."""
+    """Ligne « Réunion en cours » — pas de fichier réel, chemin sentinelle `Path()`
+    jamais déréférencé (aucune action, ligne non sélectionnable, docs/43)."""
+    debut = datetime.now() - timedelta(seconds=max(0, secondes))
     return _LigneReunion(
         chemin=Path(),
         titre_affiche="Réunion en cours",
         titre_brut="",
-        date_texte=datetime.now().strftime("%d/%m/%Y · %H:%M"),
+        date_texte=f"{date_courte(debut)} · depuis {debut:%H:%M}",
         duree_texte=formater_chrono(secondes),
         etat=HistoryState.EN_COURS,
         audio=[],
         locuteurs=False,
         en_attente=False,
         en_cours=True,
+        debut=debut,
+        duree_s=secondes,
+        groupe=GROUPE_EN_COURS,
     )
 
 
 class CaptureModel(QAbstractTableModel):
-    """Table des réunions d'un dossier."""
+    """Réunions d'un dossier (+ la ligne « en cours » pendant un enregistrement)."""
 
     def __init__(self, dossier: Path, parent=None) -> None:
         super().__init__(parent)
         self._dossier = dossier
         self._lignes: list[_LigneReunion] = []
-        self._ligne_en_cours: _LigneReunion | None = None  # CHANGELOG_v2 §3
+        self._ligne_en_cours: _LigneReunion | None = None
         self._chemin_actif: Path | None = None  # exclu du listing pendant l'enregistrement
         self._job_chemin: Path | None = None    # réunion sous traitement a posteriori
         self._job_type: str | None = None
+        self._aujourdhui: date | None = None    # None → date du jour (injectable : rendus)
 
     # ── API Qt ───────────────────────────────────────────────────────────────
 
@@ -179,10 +201,9 @@ class CaptureModel(QAbstractTableModel):
         ligne = self._ligne_a_index(index.row()) if index.isValid() else None
         if ligne is not None and ligne.en_cours:
             return Qt.ItemFlag.ItemIsEnabled  # ni sélectionnable ni éditable
-        base = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
-        if index.column() == COL_TITRE_REUNION:
-            base |= Qt.ItemFlag.ItemIsEditable
-        return base
+        # Pas d'`ItemIsEditable` : le renommage se fait dans le panneau (docs/54 §4.7),
+        # jamais par un éditeur de cellule dans la liste.
+        return Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
@@ -190,12 +211,14 @@ class CaptureModel(QAbstractTableModel):
         ligne = self._ligne_a_index(index.row())
         if ligne is None:
             return None
-        col = index.column()
-
         if role == ROLE_CHEMIN:
             return ligne.chemin
-
-        return self._data_reunion(ligne, col, role)
+        if role == ROLE_LIGNE:
+            ligne.type_job = self._type_job_de(ligne)
+            return ligne
+        if role == ROLE_GROUPE:
+            return ligne.groupe
+        return self._data_reunion(ligne, index.column(), role)
 
     def _data_reunion(self, ligne: _LigneReunion, col: int, role: int):
         if col == 0 and role in (Qt.ItemDataRole.DecorationRole, Qt.ItemDataRole.ToolTipRole):
@@ -203,28 +226,22 @@ class CaptureModel(QAbstractTableModel):
             if job is not None:
                 if role == Qt.ItemDataRole.ToolTipRole:
                     return _TOOLTIPS_JOB.get(job, "Traitement en cours…")
-                nom = _ICONES_JOB.get(job, _ICONE_JOB_AUTRE)
-                return icone_svg_teintee(icone_phosphor(nom), C.JOB, 16)
+                return icone_svg_teintee(icone_phosphor(nom_icone_job(job)), C.JOB, 16)
             if role == Qt.ItemDataRole.ToolTipRole:
                 return None
-            icone = "microphone" if ligne.en_cours else "users-three"
+            icone = "microphone" if ligne.en_cours else ICONE_REUNION
             return icone_svg_teintee(icone_phosphor(icone), C.INK400, 16)
-        if role == Qt.ItemDataRole.DisplayRole or role == Qt.ItemDataRole.EditRole:
+        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
             if col == COL_TITRE_REUNION:
                 return ligne.titre_brut if role == Qt.ItemDataRole.EditRole else ligne.titre_affiche
             if col == 2:
                 return ligne.date_texte
             if col == 3:
                 return ligne.duree_texte
-        if role == Qt.ItemDataRole.FontRole:
-            if col == COL_TITRE_REUNION:
-                return _FONT_TITRE
-            if col in (2, 3):
-                return _FONT_MONO
-        if role == Qt.ItemDataRole.ForegroundRole and col in (2, 3):
-            return _COULEUR_SECONDAIRE
-        if role == Qt.ItemDataRole.UserRole and col == 4:
-            return ligne.etat
+        if role == Qt.ItemDataRole.FontRole and col == COL_TITRE_REUNION:
+            return _FONT_TITRE
+        if role == Qt.ItemDataRole.UserRole and col == COL_ETAT_REUNION:
+            return self.etat_affiche(ligne)
         return None
 
     def _type_job_de(self, ligne: _LigneReunion) -> str | None:
@@ -238,29 +255,43 @@ class CaptureModel(QAbstractTableModel):
             return None
         return self._job_type or JOB_AUTRE
 
+    def etat_affiche(self, ligne: _LigneReunion) -> HistoryState:
+        """État de la pastille : celui des fichiers, sauf pendant un job qui produit
+        un livrable (transcription → « Transcription… », CR → « CR en cours »)."""
+        job = self._type_job_de(ligne)
+        return _ETATS_JOB.get(job, ligne.etat) if job is not None else ligne.etat
+
     def setData(self, index: QModelIndex, value, role: int = Qt.ItemDataRole.EditRole) -> bool:
         if index.column() != COL_TITRE_REUNION or role != Qt.ItemDataRole.EditRole:
             return False
         ligne = self._ligne_a_index(index.row())
         if ligne is None or ligne.en_cours:
             return False
-        nouveau = str(value).strip()
-        if nouveau == ligne.titre_brut:
-            return False
+        return self.renommer(ligne.chemin, str(value)) is not None
+
+    def renommer(self, chemin: Path, titre: str) -> Path | None:
+        """Change le titre de la réunion ET renomme son dossier (docs/43 §6) ; rend le
+        nouveau chemin de `transcription.md`, ou None si rien n'a changé. Jamais sur
+        la réunion en cours d'enregistrement (handles audio ouverts, docs/43 §6.3) :
+        elle est exclue du listing, l'appelant ne peut pas la viser."""
+        row = self.ligne_pour_chemin(chemin)
+        if row is None:
+            return None
+        ligne = self._ligne_a_index(row)
+        nouveau = titre.strip()
+        if ligne is None or ligne.en_cours or nouveau == ligne.titre_brut:
+            return None
         definir_titre(ligne.chemin, nouveau)
-        # Le dossier reflète toujours le titre courant (docs/43 §6) — l'édition est
-        # toujours déclenchée depuis l'historique (réunion terminée), jamais pendant
-        # un enregistrement actif (cf. docs/43 §6.3).
         nouveau_chemin = renommer_dossier_reunion(ligne.chemin, nouveau)
         offset = 1 if self._ligne_en_cours is not None else 0
-        self._lignes[index.row() - offset] = _construire_ligne_reunion(nouveau_chemin)
-        self.dataChanged.emit(index, index)
-        return True
+        self._lignes[row - offset] = _construire_ligne_reunion(nouveau_chemin, self._aujourdhui)
+        self.dataChanged.emit(self.index(row, 0), self.index(row, self.columnCount() - 1))
+        return nouveau_chemin
 
-    # ── Ligne « en cours » (Réunion, CHANGELOG_v2 §3) ───────────────────────────
+    # ── Ligne « en cours » ───────────────────────────────────────────────────
 
     def definir_ligne_en_cours(self, active: bool, secondes: int = 0) -> None:
-        """Insère/retire/actualise la ligne « Réunion en cours » en tête de table."""
+        """Insère/retire/actualise la ligne « Réunion en cours » en tête de liste."""
         if not active:
             if self._ligne_en_cours is not None:
                 self.beginRemoveRows(QModelIndex(), 0, 0)
@@ -273,7 +304,7 @@ class CaptureModel(QAbstractTableModel):
             self.endInsertRows()
         else:
             self._ligne_en_cours = _construire_ligne_en_cours(secondes)
-            self.dataChanged.emit(self.index(0, 2), self.index(0, 3))
+            self.dataChanged.emit(self.index(0, 0), self.index(0, self.columnCount() - 1))
 
     # ── Chargement ───────────────────────────────────────────────────────────
 
@@ -284,7 +315,10 @@ class CaptureModel(QAbstractTableModel):
         return ligne.chemin
 
     def info_ligne(self, row: int) -> _LigneReunion | None:
-        return self._ligne_a_index(row)
+        ligne = self._ligne_a_index(row)
+        if ligne is not None:
+            ligne.type_job = self._type_job_de(ligne)
+        return ligne
 
     def ligne_pour_chemin(self, chemin: Path) -> int | None:
         offset = 1 if self._ligne_en_cours is not None else 0
@@ -292,6 +326,10 @@ class CaptureModel(QAbstractTableModel):
             if ligne.chemin == chemin:
                 return i + offset
         return None
+
+    def lignes(self) -> list[_LigneReunion]:
+        """Réunions listées (sans la ligne « en cours ») — compteurs des filtres."""
+        return list(self._lignes)
 
     def definir_chemin_actif(self, chemin: Path | None) -> None:
         """Réunion en cours d'enregistrement, à **exclure du listing** : son
@@ -302,16 +340,30 @@ class CaptureModel(QAbstractTableModel):
 
     def definir_job_en_cours(self, chemin: Path | None, type_job: str | None) -> None:
         """Réunion sur laquelle un traitement a posteriori tourne (transcription,
-        locuteurs, CR) et de quel type : la colonne 0 de CETTE ligne montre l'icône de
-        l'opération au lieu de l'icône « réunion ». Ne recharge pas (l'appelant le
-        fait — cf. `ReunionView.recharger`, qui est l'unique point d'appel)."""
+        locuteurs, CR) et de quel type : la ligne montre l'icône de l'opération et la
+        pastille suit. Ne recharge pas (l'appelant le fait — cf.
+        `ReunionView.recharger`, qui est l'unique point d'appel)."""
         self._job_chemin = chemin
         self._job_type = type_job
+
+    def definir_aujourdhui(self, jour: date | None) -> None:
+        """Date de référence des groupes par période (None = date du jour). Sert aux
+        tests et aux rendus de la maquette ; ne recharge pas."""
+        self._aujourdhui = jour
 
     def recharger(self) -> None:
         fichiers = lister_reunions(self._dossier)
         if self._chemin_actif is not None:
             fichiers = [f for f in fichiers if f != self._chemin_actif]
         self.beginResetModel()
-        self._lignes = [_construire_ligne_reunion(f) for f in fichiers]
+        self._lignes = [_construire_ligne_reunion(f, self._aujourdhui) for f in fichiers]
         self.endResetModel()
+
+
+def etat_affiche_ligne(ligne: _LigneReunion) -> HistoryState:
+    """État de la pastille d'une ligne lue par `ROLE_LIGNE` (dont `type_job` est à jour)."""
+    return _ETATS_JOB.get(ligne.type_job, ligne.etat) if ligne.type_job else ligne.etat
+
+
+def nom_icone_job(type_job: str) -> str:
+    return _ICONES_JOB.get(type_job, _ICONE_JOB_AUTRE)

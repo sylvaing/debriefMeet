@@ -1,6 +1,6 @@
-"""Formatage mono du chronomètre mm:ss — partagé entre la barre d'action de
-capture (`capture_action_bar.py`) et la ligne « en cours » du tableau Réunion
-(`capture_model.py`).
+"""Formatage mono du chronomètre mm:ss — ligne « en cours » de la liste des
+réunions (`capture_model.py`). Le bouton « Arrêter » de la barre du haut affiche
+HH:MM:SS (`dates_fr.formater_chrono_long`).
 """
 from __future__ import annotations
 

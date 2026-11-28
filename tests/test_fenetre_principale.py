@@ -42,13 +42,13 @@ def test_deux_pages_reunion_et_preferences(fen):
 
 def test_reunion_est_la_page_par_defaut(fen):
     assert fen._pages.currentIndex() == PAGE_REUNION
-    assert fen._nav_reunion.isChecked()
+    assert not fen._barre.en_preferences()
 
 
 def test_afficher_preferences_change_de_page(fen):
     fen.afficher_preferences()
     assert fen._pages.currentIndex() == PAGE_PREFERENCES
-    assert fen._bouton_prefs.isChecked()
+    assert fen._barre.en_preferences()          # barre « ← Réunions » + titre
 
 
 def test_bouton_prefs_change_de_page(fen):
@@ -80,27 +80,77 @@ def test_onglets_navigables_pendant_enregistrement(fen, machine):
     machine.toggle_reunion()
     fen._bouton_prefs.click()
     assert fen._pages.currentIndex() == PAGE_PREFERENCES
-    fen._nav_reunion.click()
+    fen._bouton_retour.click()
     assert fen._pages.currentIndex() == PAGE_REUNION
+    assert not fen._barre.en_preferences()
     assert machine.mode == Mode.REUNION
 
 
-# ── Barre de navigation : onglet Réunion seul (docs/54 §5) ─────────────────────
+# ── Barre du haut (docs/54 §4.1) ─────────────────────────────────────────────
 
 @pytest.mark.parametrize("mode", ["mode_local", "mode_distant"])
-def test_seul_onglet_reunion_dans_les_deux_modes(qapp, machine, tmp_path, mode, request):
-    """Plus d'onglet Dictée ni Journal, y compris en mode local où ils existaient.
-    On constate les onglets réellement présents dans la barre, pas des attributs."""
+def test_plus_aucun_onglet_dans_les_deux_modes(qapp, machine, tmp_path, mode, request):
+    """Plus d'onglets : la barre porte le bouton principal et l'engrenage. On constate
+    ce qui est réellement présent dans la barre, pas des attributs."""
     from PySide6.QtWidgets import QToolButton
 
     request.getfixturevalue(mode)
     fenetre = FenetrePrincipale(machine, _config(tmp_path))
     try:
-        onglets = [b.text() for b in fenetre.findChildren(QToolButton, "navTab")]
-        assert onglets == ["Réunion"]
+        assert fenetre.findChildren(QToolButton, "navTab") == []
+        assert fenetre._bouton_enregistrement.text().strip() == "Démarrer une réunion"
         assert fenetre._pages.count() == 2
+        # La pastille « Sur cet ordinateur » ne dit que le mode local.
+        assert fenetre._barre.pastille_local.isHidden() == (mode == "mode_distant")
     finally:
         fenetre._recording_controller._timer.stop()
+
+
+def test_bouton_principal_demarre_puis_arrete_la_reunion(fen, machine):
+    """Effet du clic : la machine passe en réunion, le bouton devient « Arrêter ·
+    chrono » (rouge) ; un second clic arrête."""
+    fen._bouton_enregistrement.click()
+    assert machine.mode == Mode.REUNION
+    assert "Arrêter" in fen._bouton_enregistrement.text()
+    assert "00:00:0" in fen._bouton_enregistrement.text()
+    # La ligne « en cours » est en tête de la liste.
+    assert fen._reunion_view._modele.info_ligne(0).en_cours
+    fen._bouton_enregistrement.click()
+    assert machine.mode == Mode.IDLE
+    assert fen._bouton_enregistrement.text().strip() == "Démarrer une réunion"
+
+
+def test_recherche_de_la_barre_filtre_la_liste(qapp, machine, tmp_path):
+    from debrief_meet.core.fichiers import definir_titre
+
+    cfg = _config(tmp_path)
+    racine = tmp_path / "r"
+    for nom, titre in (("2026-11-27_09-30-00", "Point hebdo commerce"),
+                       ("2026-11-24_11-00-00", "Comité produit")):
+        (racine / nom).mkdir(parents=True)
+        md = racine / nom / "transcription.md"
+        md.write_text("# x\n\ntexte\n", encoding="utf-8")
+        definir_titre(md, titre)
+    fenetre = FenetrePrincipale(machine, cfg)
+    try:
+        vue = fenetre._reunion_view
+        assert vue._proxy.rowCount() == 2
+        fenetre._barre.recherche.setText("comité")
+        assert vue._proxy.rowCount() == 1
+        fenetre._barre.recherche.clear()
+        assert vue._proxy.rowCount() == 2
+    finally:
+        fenetre._recording_controller._timer.stop()
+
+
+def test_logo_porte_l_etat_d_activite(fen):
+    """Le logo remplace l'ancienne icône d'état de la barre : rouge pendant
+    l'enregistrement, couleur de marque au repos."""
+    repos = fen._barre.logo.pixmap().toImage()
+    fen.definir_etat_visuel(EtatVisuel.ENREGISTREMENT)
+    assert fen._barre.logo.pixmap().toImage() != repos
+    fen.definir_etat_visuel(EtatVisuel.REPOS)
+    assert fen._barre.logo.pixmap().toImage() == repos
 
 
 def test_les_pages_restent_atteignables_par_identifiant(qapp, machine, tmp_path):

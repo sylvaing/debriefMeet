@@ -42,6 +42,15 @@ class C:  # ----- Couleurs (hex) -----
     # de tray dans cet état (cf. `TRAY_TRANSCRIBE` plus bas, `arbitre_etat_visuel`) —
     # la ligne dit LAQUELLE de ses opérations tourne, le tray dit qu'il en tourne une.
     JOB = "#FF9500"
+    # Refonte docs/54 (liste + panneau) — teintes lisibles sur pastille et contrôles.
+    # Les teintes « vives » ci-dessus (SUCCESS, JOB) sont faites pour des icônes ; un
+    # TEXTE de 12 px sur leur fond pâle demande une encre plus sombre (contraste AA).
+    SUCCESS_INK = "#157A52"           # texte « CR disponible » sur SUCCESS_BG
+    JOB_INK = "#8A4A00"; JOB_BG = "#FFF4E5"   # « CR en cours », « Transcription… »
+    REC_BOUTON = "#D92D20"            # fond du bouton « Arrêter » (texte blanc lisible)
+    REC_HALO = "#FFD3CF"              # halo du point rouge de la ligne « En cours »
+    DANGER_BORDER = "#FECDCA"         # bouton destructif plein (sélection multiple)
+    BORDER_CONTROL = "#D0D5DD"        # contour des boutons secondaires du panneau
     # Icône tray par état d'activité
     TRAY_IDLE = "#3D4351"        # contour monochrome — barre CLAIRE (macOS/Windows)
     # Barre SOMBRE (GNOME : le bandeau supérieur est noir y compris en thème clair,

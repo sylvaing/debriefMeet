@@ -46,7 +46,7 @@ def test_reunion_colonnes_et_lignes(qapp, tmp_path):
     modele.recharger()
 
     assert modele.rowCount() == 1
-    assert modele.columnCount() == 7
+    assert modele.columnCount() == 5   # plus de colonnes calendrier/actions (docs/54)
     idx_titre = modele.index(0, COL_TITRE_REUNION)
     assert modele.data(idx_titre) == "Point équipe"
     assert modele.data(idx_titre, ROLE_CHEMIN) is not None
@@ -56,7 +56,8 @@ def test_reunion_colonnes_et_lignes(qapp, tmp_path):
     "avec_audio, avec_locuteurs, etat_attendu",
     [
         (False, False, HistoryState.TRANSCRIT),
-        (True, True, HistoryState.LOCUTEURS),
+        # Les locuteurs ne changent plus la pastille (docs/54 §4.2) : « Transcrit ».
+        (True, True, HistoryState.TRANSCRIT),
     ],
 )
 def test_etat_priorite(qapp, tmp_path, avec_audio, avec_locuteurs, etat_attendu):
@@ -84,12 +85,46 @@ def test_etat_audio_seul_en_attente(qapp, tmp_path):
     assert modele.data(modele.index(0, 4), Qt.ItemDataRole.UserRole) == HistoryState.AUDIO_SEUL
 
 
-def test_titre_editable_et_pas_les_autres_colonnes(qapp, tmp_path):
+def test_aucune_colonne_editable_en_place(qapp, tmp_path):
+    """Le renommage passe par le panneau (docs/54 §4.7), jamais par un éditeur de
+    cellule dans la liste."""
     _creer_reunion(tmp_path)
     modele = CaptureModel(tmp_path)
     modele.recharger()
-    assert modele.flags(modele.index(0, COL_TITRE_REUNION)) & Qt.ItemFlag.ItemIsEditable
-    assert not (modele.flags(modele.index(0, 2)) & Qt.ItemFlag.ItemIsEditable)
+    for col in range(modele.columnCount()):
+        assert not (modele.flags(modele.index(0, col)) & Qt.ItemFlag.ItemIsEditable)
+
+
+def test_renommer_rend_le_nouveau_chemin_et_renomme_le_dossier(qapp, tmp_path):
+    md = _creer_reunion(tmp_path)
+    modele = CaptureModel(tmp_path)
+    modele.recharger()
+    nouveau = modele.renommer(md, "Point projet X")
+    assert nouveau is not None and nouveau.exists() and not md.parent.exists()
+    assert nouveau.parent.name.endswith("_Point-projet-X")
+    assert modele.renommer(nouveau, "Point projet X") is None    # rien à changer
+
+
+def test_etat_suit_le_job_qui_produit_un_livrable(qapp, tmp_path):
+    md = _creer_reunion(tmp_path)
+    modele = CaptureModel(tmp_path)
+    modele.definir_job_en_cours(md, JOB_CR_MISTRAL)
+    modele.recharger()
+    assert modele.data(modele.index(0, 4), Qt.ItemDataRole.UserRole) == HistoryState.CR_EN_COURS
+    modele.definir_job_en_cours(md, "transcription")
+    assert modele.data(modele.index(0, 4), Qt.ItemDataRole.UserRole) == \
+        HistoryState.TRANSCRIPTION_EN_COURS
+    # Les locuteurs ne changent pas le livrable : la pastille reste celle des fichiers.
+    modele.definir_job_en_cours(md, "diarization")
+    assert modele.data(modele.index(0, 4), Qt.ItemDataRole.UserRole) == HistoryState.TRANSCRIT
+
+
+def test_titre_par_defaut_et_date_en_francais(qapp, tmp_path):
+    _creer_reunion(tmp_path)
+    modele = CaptureModel(tmp_path)
+    modele.recharger()
+    assert modele.data(modele.index(0, COL_TITRE_REUNION)) == "Réunion du 4 juil. 10:30"
+    assert modele.data(modele.index(0, 2)) == "Sam. 4 juil."
 
 
 def test_set_data_renomme_et_persiste(qapp, tmp_path):
@@ -317,4 +352,4 @@ def test_infobulle_colonne_type_nomme_l_operation(qapp, tmp_path):
 
     modele.definir_job_en_cours(md, "diarization")
     modele.recharger()
-    assert _infobulle_col0(modele) == "Génération des locuteurs en cours…"
+    assert _infobulle_col0(modele) == "Identification des locuteurs en cours…"

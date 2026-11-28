@@ -1,9 +1,9 @@
 """Câblage de l'état d'enregistrement global (`MachineEtats`) sur la page Réunion
 (refonte design v2, CHANGELOG_v2 §6 ; seule page de capture depuis le retrait de la
 Dictée et du Journal, docs/54 §5) — elle expose
-`definir_etat_enregistrement(mode_actif, secondes)`, qui répercute sur sa
-`CaptureActionBar` (bouton bascule + point/chrono) et sur la ligne « en cours » du
-tableau.
+`definir_etat_enregistrement(mode_actif, secondes)` — depuis la refonte docs/54
+c'est `FenetrePrincipale` qui l'expose et la répercute sur le bouton de la barre du
+haut (« Arrêter · HH:MM:SS ») et sur la ligne « en cours » de la liste.
 
 Ne duplique pas l'état : lit toujours `machine.mode`/`machine.elapsed_seconds()`.
 

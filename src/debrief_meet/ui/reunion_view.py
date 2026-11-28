@@ -1,36 +1,36 @@
-"""Page Réunion (refonte design v2, CHANGELOG_v2 §2/§3) — barre d'action
-(bouton Démarrer/Arrêter + recherche) au-dessus du tableau des réunions, avec
-une ligne « en cours » insérée en tête pendant l'enregistrement.
+"""Page Réunions (docs/54 §4.2-4.4) — liste à gauche, panneau de détail à droite.
 
-Porte la logique métier réunion de l'ancienne `HistoryView` (v1, disparue) —
-actions, diarization déléguée au gestionnaire persistant, rafraîchissement
-live. (La partie Journal, longtemps dans `journal_view.py`, a été retirée avec la
-Dictée — docs/54 §5.)
+`ReunionView` est le **coordinateur** : il possède le modèle, les gestionnaires de
+jobs (transcription locale / locuteurs, Mistral), l'association BlueMind et les
+dialogues. Les widgets ne décident de rien :
+
+- `liste_reunions.ListeReunions` — filtres, groupes par période, lignes sans bouton ;
+- `panneau_reunion.PanneauReunion` — en-tête, barre d'actions (calculée par la
+  fonction pure `actions_reunion.barre_actions`), onglets, aperçu, renommage en place ;
+- `panneau_selection.PanneauSelection` — la sélection multiple.
+
+Invariant (2026-08-24) : `recharger()` est l'UNIQUE point de rechargement, et il
+rafraîchit aussi le panneau — sinon celui-ci se périme au premier rechargement venu du
+watcher de dossier, d'une association ou d'une fin de job.
 """
 from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
 from datetime import timedelta
 from pathlib import Path
 
-from dataclasses import dataclass
-from typing import Callable
-
-from PySide6.QtCore import QFileSystemWatcher, QModelIndex, QSortFilterProxyModel, Qt, QTimer
-from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QHeaderView,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import QFileSystemWatcher, QItemSelection, QItemSelectionModel, Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut, QTextDocument
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QStackedWidget, QWidget
 
 from debrief_meet.core import mode_transcription
 from debrief_meet.core.bluemind import association as bluemind_association
+from debrief_meet.core.bluemind.mapping import extraire_locuteurs
 from debrief_meet.core.bluemind.matching import evenements_correspondants
 from debrief_meet.core.bluemind.store import Evenement, StoreCalendrier
 from debrief_meet.core.bluemind.sync import SynchroCalendrier
@@ -41,98 +41,69 @@ from debrief_meet.core.fichiers import (
     date_heure_reunion,
     duree_reunion,
     pistes_audio_existantes,
+    resoudre_chemin_reunion,
     transcription_en_attente,
 )
 from debrief_meet.core.markdown_html import convertir
 from debrief_meet.core.modes import MachineEtats, Mode
 from debrief_meet.platform.interfaces import PressePapiers
+from debrief_meet.ui import actions_reunion as A
 from debrief_meet.ui import dialogues
-from debrief_meet.ui.actions_delegate import (
-    ActionsDelegate,
-    ActionsLigne,
-    ActionSpec,
-    BoutonSpec,
-    largeur_colonne,
-)
 from debrief_meet.ui.attente_sync_bluemind import attendre_sync
-from debrief_meet.ui.calendrier_delegate import CalendrierColonneDelegate, CalendrierSpec
-from debrief_meet.ui.capture_action_bar import CaptureActionBar
-from debrief_meet.ui.capture_model import (
-    COL_ACTIONS_REUNION,
-    COL_CALENDRIER_REUNION,
-    COL_TITRE_REUNION,
-    JOB_CR_MISTRAL,
-    CaptureModel,
-)
+from debrief_meet.ui.capture_model import JOB_CR_MISTRAL, CaptureModel
+from debrief_meet.ui.dates_fr import date_longue
 from debrief_meet.ui.gestionnaire_diarization import GestionnaireDiarization
 from debrief_meet.ui.generateur_cr_mistral import (
     TACHE_TRANSCRIPTION,
     GestionnaireCRMistral,
 )
-from debrief_meet.ui.icon_delegate import IconeColonneDelegate
-from debrief_meet.ui.status_pill import StatusPillDelegate
-from debrief_meet.ui.survol_ligne import TableAvecSurvolLigne
-from debrief_meet.ui.texte_delegate import TexteLigneDelegate
-from debrief_meet.ui.theme import C, M
+from debrief_meet.ui.liste_reunions import ListeReunions
+from debrief_meet.ui.panneau_reunion import (
+    ONGLET_CR,
+    ONGLET_TRANSCRIPTION,
+    DetailReunion,
+    PanneauReunion,
+)
+from debrief_meet.ui.panneau_selection import ElementSelection, PanneauSelection
+from debrief_meet.ui.status_pill import HistoryState, badge_pour_etat
+from debrief_meet.ui.theme import C
 
 logger = logging.getLogger(__name__)
 
-_ICONE_COPIER = "copy"
-_ICONE_COPIER_FICHIER = "file-arrow-up"
-_ICONE_TRANSCRIRE = "file-text"
-_ICONE_GENERER = "users"
-_ICONE_EN_COURS = "clock-counter-clockwise"
-_ICONE_OUVRIR = "arrow-square-out"
-_ICONE_REVELER = "folder"
-_ICONE_SUPPR_AUDIO = "microphone-slash"
-_ICONE_TOUT_SUPPR = "trash"
-_ICONE_BLUEMIND_ASSOCIER = "calendar-plus"
-_ICONE_BLUEMIND_ASSOCIE = "calendar-check"
-_ICONE_NOMMER_LOCUTEURS = "chat-text"
-_ICONE_CR_MISTRAL = "notebook"
-
 # Raccourci de la transcription distante, portable : Qt traduit le `Ctrl` portable en ⌘
 # sur macOS, donc une seule séquence donne ⌘T sur Mac et Ctrl+T sur Windows/Linux —
-# aucun code par plateforme. `NativeText` sert l'affichage dans les infobulles (⌘T vs
-# Ctrl+T).
+# aucun code par plateforme. `NativeText` sert l'affichage (menu ⋯, infobulles).
 _RACCOURCI_TRANSCRIRE = "Ctrl+T"
 _RACCOURCI_TRANSCRIRE_LISIBLE = QKeySequence(_RACCOURCI_TRANSCRIRE).toString(
     QKeySequence.SequenceFormat.NativeText)
+# Suppr se lit « ⌫ » sur macOS (touche Effacement arrière) — la maquette l'écrit ainsi.
+_RACCOURCI_SUPPRIMER_LISIBLE = "⌫" if sys.platform == "darwin" else QKeySequence(
+    QKeySequence.StandardKey.Delete).toString(QKeySequence.SequenceFormat.NativeText)
 
-# Nombre MAXIMAL de boutons dédiés que `_boutons_reunion` peut produire (Générer le
-# CR ▾ + Copier le CR ▾ + Copier le fichier) et de flèches parmi eux. La colonne
-# actions est dimensionnée là-dessus : ajouter un bouton ou une flèche sans bouger ces
-# constantes le fait déborder à gauche, hors de sa colonne (cf. `_construire_table`)
-# — c'est arrivé le 2026-08-24, le bouton se peignait par-dessus l'icône calendrier.
-# `test_largeur_colonne_selon_le_nombre_de_boutons` ne peut pas voir ça : il vérifie la
-# formule, jamais le nombre de boutons qu'on lui passe. L'accord est testé côté vue.
-NB_BOUTONS_REUNION = 3
-NB_FLECHES_REUNION = 2
+# Étiquettes que la diarization pose elle-même (core/diarization.py) : tant qu'il en
+# reste une, les locuteurs sont « détectés », pas encore nommés. « Moi » est un vrai nom.
+_MOTIF_LOCUTEUR_GENERIQUE = re.compile(r"^(Présent|Distant|Locuteur)\s+\d+$")
 
-
-@dataclass(frozen=True)
-class _EtatBluemind:
-    """Résultat partagé du calcul d'état BlueMind (§6.2) — consommé à la fois par
-    l'item du menu ⋯ (`_action_bluemind`) et par la colonne dédiée
-    (`_calendrier_pour_index`), pour ne calculer la correspondance qu'une fois."""
-
-    etat: str  # "linked" | "match" | "none"
-    titre_evenement: str = ""
-    on_associer: Callable[[], None] | None = None
-    # Ouvre le détail de l'événement associé (état "linked") — None si le sidecar
-    # est illisible : rien à afficher, l'icône redevient passive.
-    on_details: Callable[[], None] | None = None
+_PAGE_VIDE, _PAGE_DETAIL, _PAGE_SELECTION = range(3)
 
 
-@dataclass(frozen=True)
-class _EtatCRMistral:
-    """État CR Mistral d'une ligne — partagé entre l'item du menu ⋯ et le bouton
-    dédié « Générer le CR » (mêmes disponibilité et infobulle aux deux endroits)."""
+def _sans_entete(texte: str) -> str:
+    """Corps d'une transcription sans le titre H1 ni les commentaires techniques
+    (`<!-- duree_s: … -->`) : le titre est déjà dans l'en-tête du panneau."""
+    lignes = [ligne for ligne in texte.splitlines()
+              if not ligne.lstrip().startswith("<!--")]
+    for i, ligne in enumerate(lignes):
+        if ligne.startswith("# "):
+            del lignes[i]
+            break
+    return "\n".join(lignes).strip("\n")
 
-    actif: bool
-    tooltip: str
-    en_cours: bool = False
 
+def _lire(chemin: Path) -> str | None:
+    try:
+        return chemin.read_text(encoding="utf-8")
+    except OSError:
+        return None
 
 
 class ReunionView(QWidget):
@@ -155,19 +126,15 @@ class ReunionView(QWidget):
         self._store_bluemind = store_bluemind
         self._gestionnaire_cr_mistral = gestionnaire_cr_mistral
         # Sert **uniquement** à rafraîchir la réplique avant la proposition d'association
-        # du flux CR (docs/42 §4.1) : la détection au paint reste locale, sur `_store_bluemind`.
+        # du flux CR (docs/42 §4.1) : la détection reste locale, sur `_store_bluemind`.
         self._synchro_bluemind = synchro_bluemind
         self._proposition_en_cours = False
+        self._en_rechargement = False
+        self._premier_chargement = True
+        self._chemin_actif: Path | None = None
 
         self._modele = CaptureModel(self._dossier(), parent=self)
-        self._proxy = QSortFilterProxyModel(self)
-        self._proxy.setSourceModel(self._modele)
-        self._proxy.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        self._proxy.setFilterKeyColumn(COL_TITRE_REUNION)
-
-        self._table = self._creer_table()
-
-        self._construire_ui(machine)
+        self._construire_ui()
         self._cabler_gestionnaire()
         self._cabler_gestionnaire_cr_mistral()
         self._installer_surveillance()
@@ -175,91 +142,72 @@ class ReunionView(QWidget):
 
     # ── Construction UI ────────────────────────────────────────────────────────
 
-    def _creer_table(self) -> TableAvecSurvolLigne:
-        table = TableAvecSurvolLigne(self)
-        table.setModel(self._proxy)
-        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        table.setShowGrid(False)
-        table.setAlternatingRowColors(False)
-        table.setFrameShape(TableAvecSurvolLigne.Shape.NoFrame)
-        table.setSortingEnabled(False)
-        table.setWordWrap(False)
-        table.verticalHeader().setVisible(False)
-        table.verticalHeader().setDefaultSectionSize(M.ROW_H)
-        table.setEditTriggers(
-            QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed
-        )
-        table.setMouseTracking(True)
-
-        table.setItemDelegate(TexteLigneDelegate(table))
-        table.setItemDelegateForColumn(0, IconeColonneDelegate(table))
-        table.setItemDelegateForColumn(
-            COL_CALENDRIER_REUNION, CalendrierColonneDelegate(self._calendrier_pour_index, table))
-        table.setItemDelegateForColumn(
-            COL_ACTIONS_REUNION, ActionsDelegate(self._actions_pour_index, table))
-        table.setItemDelegateForColumn(4, StatusPillDelegate(table))
-
-        entete = table.horizontalHeader()
-        entete.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        table.setColumnWidth(0, 40)
-        entete.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        table.setColumnWidth(2, 190)  # date + heure ("JJ/MM/AAAA · HH:MM") — 150px les tronque en mono
-        table.setColumnWidth(3, 74)
-        table.setColumnWidth(4, 116)
-        table.setColumnWidth(COL_CALENDRIER_REUNION, 34)  # icône 28×28 + marge (§8.6.2)
-        # Les boutons dédiés + ⋯ : la colonne doit tous les contenir (= sizeHint
-        # d'ActionsDelegate, qui ne clippe pas). Sous-dimensionner fait déborder les
-        # boutons à GAUCHE, hors de la colonne — c'est ce qui a fait peindre le bouton
-        # « Générer le CR » par-dessus l'icône de la colonne « lien calendrier »
-        # (constaté sur macOS et Windows le 2026-08-24 : la largeur était restée
-        # calée sur 2 boutons après l'ajout du 3ᵉ, « Copier le fichier »).
-        table.setColumnWidth(
-            COL_ACTIONS_REUNION,
-            largeur_colonne(NB_BOUTONS_REUNION, nb_fleches=NB_FLECHES_REUNION))
-
-        raccourci = QShortcut(QKeySequence(QKeySequence.StandardKey.Delete), table)
-        raccourci.setContext(Qt.ShortcutContext.WidgetShortcut)
-        raccourci.activated.connect(lambda: self._tout_supprimer(None))
-
-        # `WidgetShortcut` comme ci-dessus : le raccourci n'existe que quand la table a
-        # le focus, pas depuis les Préférences (l'app n'a qu'une fenêtre,
-        # ces vues en sont des pages — un contexte applicatif les capterait toutes).
-        raccourci_transcrire = QShortcut(QKeySequence(_RACCOURCI_TRANSCRIRE), table)
-        raccourci_transcrire.setContext(Qt.ShortcutContext.WidgetShortcut)
-        raccourci_transcrire.activated.connect(self._transcrire_mistral_selection)
-
-        return table
-
-    def _construire_ui(self, machine: MachineEtats) -> None:
-        layout = QVBoxLayout(self)
+    def _construire_ui(self) -> None:
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        self._action_bar = CaptureActionBar(
-            Mode.REUNION, avec_recherche=True, placeholder_recherche="Rechercher une réunion…",
-            actions_masse=True, avec_ignorer_audio=True, parent=self)
-        self._action_bar.demande_bascule.connect(machine.toggle_reunion)
-        self._action_bar.recherche_change.connect(self._proxy.setFilterFixedString)
-        # Actions en masse (§8.6.4) : réutilisent les handlers unitaires avec chemin=None
-        # (→ _cibles(None) = sélection), confirmation §8.9 portant le décompte.
-        self._action_bar.demande_supprimer_masse.connect(lambda: self._tout_supprimer(None))
-        self._action_bar.demande_ignorer_audio_masse.connect(lambda: self._supprimer_audio_un(None))
-        self._action_bar.demande_deselection.connect(self._table.clearSelection)
-        self._table.selectionModel().selectionChanged.connect(self._sur_selection_change)
-        self._modele.modelReset.connect(self._sur_selection_change)
-        layout.addWidget(self._action_bar)
+        self._volet = ListeReunions(self._modele, self)
+        self._proxy = self._volet.proxy
+        self._liste = self._volet.vue
+        # Sans BlueMind, toutes les réunions sont « non associées » : la puce ne
+        # trierait rien.
+        self._volet.filtres.definir_non_associees_visible(self._store_bluemind is not None)
+        layout.addWidget(self._volet)
 
-        layout.addWidget(self._table, 1)
+        self._pile_detail = QStackedWidget(self)
+        self._vide = QLabel("Sélectionnez une réunion pour voir son compte-rendu "
+                            "et sa transcription.", self)
+        self._vide.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._vide.setWordWrap(True)
+        self._vide.setStyleSheet(f"color: {C.INK600}; font-size: 14px; padding: 40px;")
+        self._pile_detail.addWidget(self._vide)
+        self._panneau = PanneauReunion(self)
+        self._panneau.action_demandee.connect(self._sur_action)
+        self._panneau.renommage_demande.connect(self._sur_renommage)
+        self._panneau.association_demandee.connect(self._sur_association_demandee)
+        self._panneau.ouverture_demandee.connect(self._ouvrir)
+        self._pile_detail.addWidget(self._panneau)
+        self._panneau_selection = PanneauSelection(self)
+        # Actions en masse : réutilisent les handlers unitaires avec chemin=None
+        # (→ `_cibles(None)` = sélection), confirmation portant le décompte.
+        self._panneau_selection.supprimer_audio.connect(lambda: self._supprimer_audio_un(None))
+        self._panneau_selection.supprimer.connect(lambda: self._tout_supprimer(None))
+        self._panneau_selection.deselectionner.connect(self._liste.clearSelection)
+        self._pile_detail.addWidget(self._panneau_selection)
+        layout.addWidget(self._pile_detail, 1)
 
-    def _sur_selection_change(self, *_args) -> None:
-        self._action_bar.definir_compte_selection(len(self._chemins_selectionnes()))
+        self._liste.selectionModel().selectionChanged.connect(self._sur_selection_change)
+        self._proxy.layoutChanged.connect(self._sur_selection_change)
+        self._proxy.rowsRemoved.connect(self._sur_selection_change)
 
-    # ── Machine à états (RecordingController) ───────────────────────────────────
+        # Raccourcis en `WidgetShortcut` : ils n'existent que quand la liste a le focus,
+        # pas depuis les Préférences (l'app n'a qu'une fenêtre, ces vues en sont des
+        # pages — un contexte applicatif les capterait toutes).
+        supprimer = QShortcut(QKeySequence(QKeySequence.StandardKey.Delete), self._liste)
+        supprimer.setContext(Qt.ShortcutContext.WidgetShortcut)
+        supprimer.activated.connect(lambda: self._tout_supprimer(None))
+        if sys.platform == "darwin":
+            # Sur Mac, la touche « Supprimer » du clavier est ⌫ (Backspace) : c'est
+            # celle qu'annonce le menu ⋯.
+            effacer = QShortcut(QKeySequence(Qt.Key.Key_Backspace), self._liste)
+            effacer.setContext(Qt.ShortcutContext.WidgetShortcut)
+            effacer.activated.connect(lambda: self._tout_supprimer(None))
+        transcrire = QShortcut(QKeySequence(_RACCOURCI_TRANSCRIRE), self._liste)
+        transcrire.setContext(Qt.ShortcutContext.WidgetShortcut)
+        transcrire.activated.connect(self._transcrire_mistral_selection)
+        renommer = QShortcut(QKeySequence(Qt.Key.Key_F2), self._liste)
+        renommer.setContext(Qt.ShortcutContext.WidgetShortcut)
+        renommer.activated.connect(self._renommer_selection)
+
+    # ── Machine à états (RecordingController, via la fenêtre) ───────────────────
 
     def definir_etat_enregistrement(self, mode_actif: Mode, secondes: int) -> None:
-        self._action_bar.definir_etat(mode_actif, secondes)
         self._modele.definir_ligne_en_cours(mode_actif is Mode.REUNION, secondes)
+
+    def definir_recherche(self, texte: str) -> None:
+        """Recherche sur le titre (champ de la barre du haut, docs/54 §4.1)."""
+        self._proxy.definir_texte(texte)
 
     # ── Chargement ───────────────────────────────────────────────────────────
 
@@ -269,10 +217,53 @@ class ReunionView(QWidget):
     def recharger(self) -> None:
         """Unique point de rechargement de la vue : pousse d'abord au modèle le
         traitement a posteriori en cours (transcription / locuteurs / CR), pour que la
-        colonne 0 de la réunion concernée montre l'icône de l'opération. Tout passe
-        ici — un `self._modele.recharger()` direct laisserait l'icône se périmer."""
-        self._modele.definir_job_en_cours(*self._job_en_cours())
-        self._modele.recharger()
+        ligne concernée montre l'icône de l'opération, recharge, restaure la sélection
+        (un `modelReset` la vide) et rafraîchit le panneau. Tout passe ici — un
+        `self._modele.recharger()` direct laisserait l'icône et le panneau se périmer."""
+        selection = self._chemins_selectionnes()
+        self._en_rechargement = True
+        try:
+            self._modele.definir_job_en_cours(*self._job_en_cours())
+            self._modele.recharger()
+            self._volet.filtres.definir_compteurs(self._modele.lignes())
+            self._restaurer_selection(selection)
+        finally:
+            self._en_rechargement = False
+        self._rafraichir_panneau()
+
+    def _restaurer_selection(self, chemins: list[Path]) -> None:
+        """Re-sélectionne les réunions d'avant le rechargement. Une réunion renommée
+        entre-temps (association, titre — docs/43 §16) est retrouvée par son préfixe
+        horodaté. Au premier chargement, la plus récente est sélectionnée : le panneau
+        n'est jamais vide quand il y a de quoi montrer."""
+        rows = []
+        for chemin in chemins:
+            row = self._modele.ligne_pour_chemin(chemin)
+            if row is None and not chemin.exists():
+                row = self._modele.ligne_pour_chemin(resoudre_chemin_reunion(chemin))
+            if row is not None:
+                rows.append(row)
+        if not rows and self._premier_chargement:
+            premiere = next((r for r in range(self._modele.rowCount())
+                             if self._modele.chemin_a_la_ligne(r) is not None), None)
+            if premiere is not None:
+                rows.append(premiere)
+        self._premier_chargement = False
+        self._selectionner_lignes(rows)
+
+    def _selectionner_lignes(self, rows: list[int]) -> None:
+        modele_sel = self._liste.selectionModel()
+        selection = QItemSelection()
+        for row in rows:
+            index = self._proxy.mapFromSource(self._modele.index(row, 0))
+            if index.isValid():
+                selection.select(index, index)
+        modele_sel.select(selection, QItemSelectionModel.SelectionFlag.ClearAndSelect
+                          | QItemSelectionModel.SelectionFlag.Rows)
+        if not selection.isEmpty():
+            premier = selection.indexes()[0]
+            modele_sel.setCurrentIndex(premier, QItemSelectionModel.SelectionFlag.NoUpdate)
+            self._liste.scrollTo(premier)
 
     def _job_en_cours(self) -> tuple[Path | None, str | None]:
         """(réunion, type) du job a posteriori en cours. Les deux gestionnaires sont
@@ -282,10 +273,8 @@ class ReunionView(QWidget):
         if self._gestionnaire_cr_mistral is not None:
             chemin = self._gestionnaire_cr_mistral.job_en_cours()
             if chemin is not None:
-                # Le gestionnaire Mistral couvre deux tâches : une transcription
-                # distante emprunte l'icône et l'infobulle « transcription » déjà
-                # définies pour le moteur local — c'est la même opération vue de
-                # l'utilisateur, seul le calcul se fait ailleurs.
+                # Une transcription distante emprunte l'icône et l'état « transcription »
+                # du moteur local — c'est la même opération vue de l'utilisateur.
                 if self._gestionnaire_cr_mistral.tache_en_cours() == TACHE_TRANSCRIPTION:
                     return Path(chemin), "transcription"
                 return Path(chemin), JOB_CR_MISTRAL
@@ -295,205 +284,233 @@ class ReunionView(QWidget):
                 return Path(chemin), self._gestionnaire.type_job_en_cours()
         return None, None
 
-    # ── Actions par ligne (fournisseur du délégué) ──────────────────────────────
+    # ── Panneau de détail ──────────────────────────────────────────────────────
 
-    def _actions_pour_index(self, index: QModelIndex) -> ActionsLigne:
-        proxy = index.model()
-        source = proxy.mapToSource(index)
-        info = self._modele.info_ligne(source.row())
-        if info is None or info.en_cours:
-            return ActionsLigne()
-        return self._actions_reunion(info)
+    def _sur_selection_change(self, *_args) -> None:
+        if not self._en_rechargement:
+            self._rafraichir_panneau()
 
-    def _actions_reunion(self, ligne) -> ActionsLigne:
-        """Menu ⋯ **exhaustif** (toutes les actions de la ligne) + 2 boutons dédiés :
-        « Générer le CR ▾ » (flèche = choix ponctuel du prompt) et « Copier le CR »."""
+    def _rafraichir_panneau(self) -> None:
+        chemins = self._chemins_selectionnes()
+        if not chemins:
+            self._pile_detail.setCurrentIndex(_PAGE_VIDE)
+            return
+        if len(chemins) > 1:
+            self._panneau_selection.afficher([self._element_selection(c) for c in chemins])
+            self._pile_detail.setCurrentIndex(_PAGE_SELECTION)
+            return
+        ligne = self._ligne(chemins[0])
+        if ligne is None:
+            self._pile_detail.setCurrentIndex(_PAGE_VIDE)
+            return
+        precedent = self._panneau.detail()
+        meme = precedent is not None and precedent.chemin == ligne.chemin
+        cote_cr = ligne.cr_disponible or self._modele.etat_affiche(ligne) is HistoryState.CR_EN_COURS
+        onglet = None if meme else (ONGLET_CR if cote_cr else ONGLET_TRANSCRIPTION)
+        self._panneau.afficher(self._detail_pour(ligne), onglet)
+        self._pile_detail.setCurrentIndex(_PAGE_DETAIL)
+
+    def _ligne(self, chemin: Path):
+        row = self._modele.ligne_pour_chemin(chemin)
+        return self._modele.info_ligne(row) if row is not None else None
+
+    def _element_selection(self, chemin: Path) -> ElementSelection:
+        ligne = self._ligne(chemin)
+        if ligne is None:
+            return ElementSelection(chemin.parent.name, "—", "")
+        return ElementSelection(ligne.titre_affiche, ligne.date_texte,
+                                badge_pour_etat(self._modele.etat_affiche(ligne)).label,
+                                ligne.duree_s)
+
+    def _prompts_exploitables(self) -> list[tuple[str, str]]:
+        return [((p or {}).get("titre") or "Sans titre", p["contenu"])
+                for p in (self._config.get("prompts") or [])
+                if (p or {}).get("contenu", "").strip()]
+
+    def _etat_locuteurs(self, ligne) -> tuple[A.EtatLocuteurs, int]:
+        job_chemin, job_type = self._job_en_cours()
+        if job_type == "diarization" and job_chemin == ligne.chemin:
+            return A.EtatLocuteurs.EN_COURS, 0
+        if not ligne.locuteurs:
+            return A.EtatLocuteurs.AUCUN, 0
+        labels = [loc.label for loc in extraire_locuteurs(chemin_locuteurs(ligne.chemin))]
+        if any(_MOTIF_LOCUTEUR_GENERIQUE.match(label) for label in labels):
+            return A.EtatLocuteurs.DETECTES, len(labels)
+        return A.EtatLocuteurs.NOMMES, len(labels)
+
+    def _contexte_actions(self, ligne) -> A.ContexteActions:
+        local = mode_transcription.avec_transcription_locale()
+        mistral = (None if self._gestionnaire_cr_mistral is None
+                   else self._gestionnaire_cr_mistral.disponible())
+        prompts = self._prompts_exploitables()
+        actif = self._config.get("prompt_actif") or 0
+        locuteurs, nb = self._etat_locuteurs(ligne)
+        return A.ContexteActions(
+            etat=self._modele.etat_affiche(ligne),
+            local=local,
+            mistral=mistral,
+            prompts=tuple(prompts),
+            prompt_actif=actif if 0 <= actif < len(prompts) else 0,
+            audio=bool(ligne.audio),
+            locuteurs=locuteurs,
+            nb_locuteurs=nb,
+            diarization_prete=(local and mode_transcription.avec_diarization()
+                               and self._gestionnaire is not None
+                               and self._gestionnaire.diarization_prete()),
+            moteur_local=(local and self._gestionnaire is not None
+                          and self._gestionnaire.disponible()),
+            job_actif=self._job_en_cours()[0] is not None,
+            a_transcription=not ligne.en_attente,
+            raccourci_transcrire=_RACCOURCI_TRANSCRIRE_LISIBLE,
+            raccourci_supprimer=_RACCOURCI_SUPPRIMER_LISIBLE,
+        )
+
+    def _detail_pour(self, ligne) -> DetailReunion:
         chemin = ligne.chemin
-        job = self._gestionnaire.job_en_cours() if self._gestionnaire else None
-        type_job = self._gestionnaire.type_job_en_cours() if self._gestionnaire else None
-        en_cours = chemin == job
-        un_job_tourne = job is not None
-        etat_cr = self._etat_cr_mistral(ligne, un_job_tourne)
+        texte_cr = _lire(chemin_cr_mistral(chemin)) if ligne.cr_disponible else None
+        texte_tr = fichier_tr = None
+        if not ligne.en_attente:
+            fichier_tr = chemin_locuteurs(chemin) if ligne.locuteurs else chemin
+            brut = _lire(fichier_tr)
+            texte_tr = _sans_entete(brut) if brut is not None else None
+        participants: tuple[str, ...] = ()
+        correspondances: int | None = None
+        if ligne.associe:
+            asso = bluemind_association.lire(chemin)
+            if asso is not None:
+                participants = tuple(i.nom for i in asso.invites if i.coche and i.nom)
+        elif self._store_bluemind is not None:
+            correspondances = len(self._evenements_correspondants_pour(chemin))
+        actif = self._config.get("prompt_actif") or 0
+        prompts = self._prompts_exploitables()
+        return DetailReunion(
+            chemin=chemin,
+            titre=ligne.titre_affiche,
+            date_longue=date_longue(ligne.debut),
+            duree=ligne.duree_texte,
+            etat=self._modele.etat_affiche(ligne),
+            barre=A.barre_actions(self._contexte_actions(ligne)),
+            local=mode_transcription.avec_transcription_locale(),
+            texte_cr=texte_cr,
+            texte_transcription=texte_tr,
+            fichier_cr=chemin_cr_mistral(chemin) if texte_cr is not None else None,
+            fichier_transcription=fichier_tr,
+            correspondances=correspondances,
+            associe=ligne.associe,
+            participants=participants,
+            prompts=tuple((t, c, i == actif) for i, (t, c) in enumerate(prompts)),
+            regenerer=bool(self._gestionnaire_cr_mistral is not None
+                           and self._gestionnaire_cr_mistral.disponible()),
+            renommable=chemin != self._chemin_actif,
+        )
 
-        actions = [ActionSpec(_ICONE_COPIER, "Copier la transcription", not ligne.en_attente,
-                              lambda c=chemin: self._copier(c)),
-                   ActionSpec(_ICONE_COPIER_FICHIER, "Copier le fichier de la transcription",
-                              True, lambda c=chemin: self._copier_fichier(c))]
-
-        # Édition lite : ces deux actions n'existent pas du tout (docs/44). Sans ce gate
-        # elles seraient bien ajoutées puis grisées — `dispo`/`prete` ne pilotent que
-        # `actif` et l'infobulle — donc CHAQUE ligne afficherait une icône morte
-        # « Moteur de transcription indisponible », et l'autre renverrait vers une
-        # ligne de Préférences › Audio qui n'existe plus.
-        if ligne.en_attente and mode_transcription.avec_transcription_locale():
-            if en_cours and type_job == "transcription":
-                actions.append(ActionSpec(_ICONE_EN_COURS, "Transcription en cours…", False, lambda: None))
-            else:
-                dispo = self._gestionnaire is not None and self._gestionnaire.disponible()
-                actif = dispo and bool(ligne.audio) and not un_job_tourne
-                tooltip = "Transcrire la réunion"
-                if not ligne.audio:
-                    tooltip = "Aucun audio à transcrire"
-                elif not dispo:
-                    tooltip = "Moteur de transcription indisponible"
-                elif un_job_tourne:
-                    tooltip = "Une tâche est déjà en cours"
-                actions.append(ActionSpec(_ICONE_TRANSCRIRE, tooltip, actif,
-                                          lambda c=chemin: self._transcrire(c)))
-        elif not ligne.en_attente and mode_transcription.avec_diarization():
-            if en_cours and type_job == "diarization":
-                actions.append(
-                    ActionSpec(_ICONE_EN_COURS, "Génération des locuteurs en cours…", False, lambda: None))
-            else:
-                prete = self._gestionnaire is not None and self._gestionnaire.diarization_prete()
-                actif = prete and bool(ligne.audio) and not ligne.locuteurs and not un_job_tourne
-                tooltip = "Générer les locuteurs"
-                if ligne.locuteurs:
-                    tooltip = "Locuteurs déjà générés"
-                elif not ligne.audio:
-                    tooltip = "Aucun audio retenu"
-                elif not prete:
-                    tooltip = "Diarization non configurée — Préférences › Audio"
-                elif un_job_tourne:
-                    tooltip = "Une génération est déjà en cours"
-                actions.append(ActionSpec(_ICONE_GENERER, tooltip, actif,
-                                          lambda c=chemin: self._generer(c)))
-
-        if ligne.locuteurs:
-            actions.append(ActionSpec(
-                _ICONE_NOMMER_LOCUTEURS, "Nommer les locuteurs", True,
-                lambda c=chemin: self._nommer_locuteurs(c)))
-
-        # Transcription distante AVANT le CR : c'est l'ordre du pipeline, et l'ordre
-        # dans lequel on s'en sert (récupérer le texte, puis éventuellement le rédiger).
-        etat_transcription = self._etat_transcription_mistral(ligne, un_job_tourne)
-        if etat_transcription is not None:
-            icone = _ICONE_EN_COURS if etat_transcription.en_cours else _ICONE_TRANSCRIRE
-            actions.append(ActionSpec(icone, etat_transcription.tooltip,
-                                      etat_transcription.actif,
-                                      lambda c=chemin: self._transcrire_mistral(c)))
-
-        if etat_cr is not None:
-            icone = _ICONE_EN_COURS if etat_cr.en_cours else _ICONE_CR_MISTRAL
-            actions.append(ActionSpec(icone, etat_cr.tooltip, etat_cr.actif,
-                                      lambda c=chemin: self._generer_cr_mistral(c)))
-
-        actions.append(ActionSpec(_ICONE_OUVRIR, "Ouvrir la transcription", True,
-                                  lambda c=chemin: self._ouvrir(c)))
-        if ligne.cr_disponible:
-            actions.append(ActionSpec(_ICONE_OUVRIR, "Ouvrir le CR", True,
-                                      lambda c=chemin: self._ouvrir(chemin_cr_mistral(c))))
-            actions.append(ActionSpec(_ICONE_COPIER, "Copier le CR mis en forme", True,
-                                      lambda c=chemin: self._copier_cr_mis_en_forme(c)))
-            actions.append(ActionSpec(_ICONE_COPIER, "Copier le CR", True,
-                                      lambda c=chemin: self._copier_cr(c)))
-        actions.append(ActionSpec(_ICONE_REVELER, "Révéler dans le dossier", True,
-                                  lambda c=chemin: self._reveler(c)))
-
-        action_bluemind = self._action_bluemind(chemin)
-        if action_bluemind is not None:
-            actions.append(action_bluemind)
-
-        actions.append(ActionSpec(
-            _ICONE_SUPPR_AUDIO, "Supprimer l'audio (garde le débrief)", bool(ligne.audio),
-            lambda c=chemin: self._supprimer_audio_un(c), separateur_avant=True))
-        actions.append(ActionSpec(
-            _ICONE_TOUT_SUPPR, "Supprimer", True,
-            lambda c=chemin: self._tout_supprimer_un(c), danger=True))
-        return ActionsLigne(boutons=self._boutons_reunion(ligne, etat_cr), menu=actions)
-
-    def _etat_cr_mistral(self, ligne, un_job_tourne: bool) -> _EtatCRMistral | None:
-        """None si aucun gestionnaire n'est câblé (l'interco n'existe pas). Sinon
-        toujours un état — indisponible/grisé compris — pour que le bouton dédié
-        reste présent sur toutes les lignes (colonne régulière, fonction découvrable)."""
-        if self._gestionnaire_cr_mistral is None:
+    def _chemin_panneau(self) -> Path | None:
+        detail = self._panneau.detail()
+        chemins = self._chemins_selectionnes()
+        if detail is None or chemins != [detail.chemin]:
             return None
-        job_mistral = self._gestionnaire_cr_mistral.job_en_cours()
-        if ligne.chemin == job_mistral:
-            return _EtatCRMistral(False, "Génération du CR en cours…", en_cours=True)
-        if not self._gestionnaire_cr_mistral.disponible():
-            return _EtatCRMistral(False, "Mistral non configuré — Préférences › IA distante")
-        a_de_quoi_generer = (not ligne.en_attente) or bool(ligne.audio)
-        un_autre_job_tourne = un_job_tourne or job_mistral is not None
-        if not a_de_quoi_generer:
-            return _EtatCRMistral(False, "Aucune transcription ni audio disponible")
-        if un_autre_job_tourne:
-            return _EtatCRMistral(False, "Une tâche est déjà en cours")
-        return _EtatCRMistral(True, "Générer le CR (Mistral)")
+        return detail.chemin
 
-    def _etat_transcription_mistral(self, ligne, un_job_tourne: bool) -> _EtatCRMistral | None:
-        """État de l'action « Transcrire via Mistral » (menu ⋯ + raccourci).
+    def _sur_action(self, cle: str, argument: object) -> None:
+        """Exécute l'action cliquée dans le panneau (clés de `actions_reunion`)."""
+        chemin = self._chemin_panneau()
+        if chemin is None:
+            return
+        toast = None
+        if cle == A.TRANSCRIRE:
+            self._transcrire(chemin)
+        elif cle == A.TRANSCRIRE_MISTRAL:
+            self._transcrire_mistral(chemin)
+        elif cle == A.GENERER_CR:
+            self._generer_cr_mistral(chemin, prompt=argument if isinstance(argument, str) else None)
+        elif cle == A.ASSISTANT_MISTRAL:
+            self._ouvrir_assistant_mistral()
+        elif cle == A.COPIER_CR_RICHE:
+            toast = "CR copié, mis en forme" if self._copier_cr_mis_en_forme(chemin) else None
+        elif cle == A.COPIER_CR_TEXTE:
+            toast = "CR copié en texte brut" if self._copier_cr_texte(chemin) else None
+        elif cle == A.COPIER_CR_MARKDOWN:
+            toast = "CR copié en Markdown" if self._copier_cr(chemin) else None
+        elif cle == A.COPIER_TRANSCRIPTION:
+            toast = "Transcription copiée" if self._copier(chemin) else None
+        elif cle == A.COPIER_FICHIER:
+            toast = "Fichier copié" if self._copier_fichier(chemin) else None
+        elif cle == A.IDENTIFIER_LOCUTEURS:
+            self._generer(chemin)
+        elif cle == A.ASSISTANT_LOCUTEURS:
+            self._ouvrir_assistant_locuteurs()
+        elif cle == A.NOMMER_LOCUTEURS:
+            self._nommer_locuteurs(chemin)
+        elif cle == A.OUVRIR_DOSSIER:
+            self._ouvrir(chemin.parent)
+        elif cle == A.SUPPRIMER_AUDIO:
+            self._supprimer_audio_un(chemin)
+        elif cle == A.SUPPRIMER:
+            self._tout_supprimer_un(chemin)
+        else:
+            logger.warning("Action de panneau inconnue : %s", cle)
+        if toast:
+            self._panneau.afficher_toast(toast)
 
-        Même philosophie que `_etat_cr_mistral` : None seulement si l'interco n'existe
-        pas, sinon toujours un état — grisé porte la raison. L'audio retenu est la
-        condition dure : sans piste, il n'y a rien à envoyer (la transcription locale
-        déjà présente, elle, n'empêche pas de retranscrire — c'est le geste même)."""
-        if self._gestionnaire_cr_mistral is None:
-            return None
-        job_mistral = self._gestionnaire_cr_mistral.job_en_cours()
-        if ligne.chemin == job_mistral:
-            if self._gestionnaire_cr_mistral.tache_en_cours() == TACHE_TRANSCRIPTION:
-                return _EtatCRMistral(False, "Transcription en cours…", en_cours=True)
-            return _EtatCRMistral(False, "Génération du CR en cours…", en_cours=True)
-        if not self._gestionnaire_cr_mistral.disponible():
-            return _EtatCRMistral(False, "Mistral non configuré — Préférences › IA en ligne")
-        if not ligne.audio:
-            return _EtatCRMistral(False, "Aucun audio à transcrire")
-        if un_job_tourne or job_mistral is not None:
-            return _EtatCRMistral(False, "Une tâche est déjà en cours")
-        return _EtatCRMistral(True, f"Transcrire via Mistral ({_RACCOURCI_TRANSCRIRE_LISIBLE})")
+    def _ouvrir_assistant_mistral(self) -> None:
+        """« Générer le CR » sans clé Mistral : l'assistant plutôt qu'un bouton grisé
+        (docs/54 §4.3). Au retour, la clé a pu être posée → le panneau se met à jour."""
+        from debrief_meet.ui.assistant_mistral import AssistantMistral
+        AssistantMistral(self._config, self).exec()
+        self.recharger()
 
-    def _boutons_reunion(self, ligne, etat_cr) -> list[BoutonSpec]:
-        chemin = ligne.chemin
-        boutons: list[BoutonSpec] = []
-        if etat_cr is not None:
-            boutons.append(BoutonSpec(
-                _ICONE_CR_MISTRAL, etat_cr.tooltip, etat_cr.actif,
-                lambda c=chemin: self._generer_cr_mistral(c),
-                menu_deroulant=self._menu_prompts(chemin) if etat_cr.actif else None,
-                tooltip_fleche="Générer le CR avec un autre prompt"))
-        # Le clic direct copie **mis en forme** : c'est le geste courant (coller dans
-        # une note Pipedrive, un mail, un document). La copie brute reste à un clic de
-        # plus, dans la flèche. Le `menu_deroulant` est fourni même sans CR : la flèche
-        # est alors peinte grisée et inerte, son état actif dérivant de celui du bouton
-        # (`ActionsDelegate._zone_active`) — la colonne garde ainsi sa géométrie.
-        boutons.append(BoutonSpec(
-            _ICONE_COPIER,
-            "Copier le CR mis en forme" if ligne.cr_disponible else "Aucun CR à copier",
-            ligne.cr_disponible, lambda c=chemin: self._copier_cr_mis_en_forme(c),
-            menu_deroulant=self._menu_copie_cr(chemin),
-            tooltip_fleche="Choisir le format de copie du CR"))
-        boutons.append(BoutonSpec(
-            _ICONE_COPIER_FICHIER, "Copier le fichier de la transcription", True,
-            lambda c=chemin: self._copier_fichier(c)))
-        return boutons
+    def _ouvrir_assistant_locuteurs(self) -> None:
+        from debrief_meet.ui.assistant_diarization import AssistantDiarization
+        AssistantDiarization(self).exec()
+        self.recharger()
 
-    def _menu_copie_cr(self, chemin: Path) -> list[ActionSpec]:
-        """Items de la flèche du bouton de copie du CR : les deux formats, **y
-        compris celui du bouton lui-même**. C'est déjà ce que fait la flèche de
-        « Générer le CR », qui liste tous les prompts sans exclure l'actif — et ça
-        rend lisible ce que le clic direct va faire."""
-        return [
-            ActionSpec(_ICONE_COPIER, "Copier le CR mis en forme", True,
-                       lambda c=chemin: self._copier_cr_mis_en_forme(c)),
-            ActionSpec(_ICONE_COPIER, "Copier le CR", True,
-                       lambda c=chemin: self._copier_cr(c)),
-        ]
+    # ── Renommer en place (docs/54 §4.7) ──────────────────────────────────────
 
-    def _menu_prompts(self, chemin: Path) -> list[ActionSpec] | None:
-        """Items de la flèche du bouton « Générer le CR » : un par prompt de la config
-        (choix **ponctuel** — le prompt actif ne change pas). None s'il n'y a pas au
-        moins 2 prompts exploitables : la flèche serait du bruit sans alternative."""
-        prompts = [p for p in (self._config.get("prompts") or [])
-                   if (p or {}).get("contenu", "").strip()]
-        if len(prompts) < 2:
-            return None
-        return [ActionSpec(
-            _ICONE_CR_MISTRAL, p.get("titre") or "Sans titre", True,
-            lambda c=chemin, contenu=p["contenu"]: self._generer_cr_mistral(c, prompt=contenu))
-            for p in prompts]
+    def _renommer_selection(self) -> None:
+        """F2 : n'a de sens que sur UNE réunion."""
+        if self._chemin_panneau() is not None:
+            self._panneau.commencer_renommage()
 
-    # ── Interco BlueMind — F1 (docs/40 §6) ──────────────────────────────────────
+    def _sur_renommage(self, titre: str) -> None:
+        chemin = self._chemin_panneau()
+        if chemin is None:
+            return
+        if chemin == self._chemin_actif:
+            # Handles audio ouverts (WinError 32, docs/43 §6.3) : jamais pendant SON
+            # enregistrement. Elle est exclue du listing, ce cas ne devrait pas venir.
+            dialogues.avertir(self, titre="Renommer",
+                              description="Impossible de renommer une réunion pendant son "
+                              "enregistrement.")
+            return
+        try:
+            nouveau = self._modele.renommer(chemin, titre)
+        except OSError as exc:
+            logger.warning("Renommage impossible : %s", chemin, exc_info=True)
+            dialogues.avertir(self, titre="Renommer",
+                              description=f"La réunion n'a pas pu être renommée :\n{exc}")
+            return
+        if nouveau is None:
+            return
+        self.selectionner_reunion(nouveau)
+        self._panneau.afficher_toast("Réunion renommée")
+
+    # ── Interco BlueMind (docs/40 §6) ─────────────────────────────────────────
+
+    def _sur_association_demandee(self) -> None:
+        """« Associer à un événement… » ou clic sur les participants pour changer :
+        la feuille d'association EXISTANTE (sa refonte est le chantier 5)."""
+        chemin = self._chemin_panneau()
+        if chemin is None or self._store_bluemind is None:
+            return
+        evenements = self._evenements_correspondants_pour(chemin)
+        if not evenements:
+            dialogues.avertir(self, titre="Associer à un événement",
+                              description="Aucun événement de votre agenda BlueMind ne "
+                              "correspond à l'horaire de cette réunion.", icone="calendar-plus")
+            return
+        self._associer_bluemind(chemin, evenements)
+
+    # ── BlueMind : correspondances et feuille d'association ─────────────────────
 
     def _evenements_correspondants_pour(self, chemin: Path) -> list[Evenement]:
         """Correspondances de la réplique locale pour cette réunion (§6.1) : pré-filtre SQL
@@ -509,68 +526,6 @@ class ReunionView(QWidget):
         fin_ms = int((debut + marge).timestamp() * 1000)
         candidats = self._store_bluemind.evenements_dans_plage(debut_ms, fin_ms)
         return evenements_correspondants(candidats, debut, duree_reunion(chemin))
-
-    def _etat_bluemind_pour(self, chemin: Path) -> _EtatBluemind | None:
-        """Détection **automatique et locale** (réplique) — aucun réseau sur ce
-        chemin (§6.2). None si BlueMind n'est pas configuré (interco invisible) ;
-        calcul partagé par le menu ⋯ (`_action_bluemind`) et la colonne dédiée
-        (`_calendrier_pour_index`, §8.6.2)."""
-        if self._store_bluemind is None:
-            return None
-        if bluemind_association.existe(chemin):
-            asso = bluemind_association.lire(chemin)
-            titre = asso.titre if asso else chemin.parent.name
-            on_details = (lambda a=asso: self._details_bluemind(a)) if asso else None
-            return _EtatBluemind("linked", titre, on_details=on_details)
-
-        correspondances = self._evenements_correspondants_pour(chemin)
-        if not correspondances:
-            return _EtatBluemind("none")
-        return _EtatBluemind(
-            "match", on_associer=lambda c=chemin, evts=correspondances: self._associer_bluemind(c, evts))
-
-    def _action_bluemind(self, chemin: Path) -> ActionSpec | None:
-        """Item du menu ⋯ (§8.6.3) — None si BlueMind non configuré ou aucune
-        correspondance (l'interco reste invisible)."""
-        etat = self._etat_bluemind_pour(chemin)
-        if etat is None or etat.etat == "none":
-            return None
-        if etat.etat == "linked":
-            # Actif dès qu'il y a un détail à montrer (même dialogue que l'icône verte
-            # de la colonne calendrier — le menu ⋯ reste exhaustif).
-            return ActionSpec(
-                _ICONE_BLUEMIND_ASSOCIE, f"Associé — {etat.titre_evenement}",
-                etat.on_details is not None, etat.on_details or (lambda: None))
-        return ActionSpec(_ICONE_BLUEMIND_ASSOCIER, "Associer à la réunion", True, etat.on_associer)
-
-    def _calendrier_pour_index(self, index: QModelIndex) -> CalendrierSpec | None:
-        """Fournisseur de la colonne « lien calendrier » dédiée (§8.6.2)."""
-        proxy = index.model()
-        source = proxy.mapToSource(index)
-        info = self._modele.info_ligne(source.row())
-        if info is None or info.en_cours:
-            return None
-        etat = self._etat_bluemind_pour(info.chemin)
-        if etat is None or etat.etat == "none":
-            return CalendrierSpec(None, "", "", False)
-        if etat.etat == "linked":
-            tooltip = f"Associé à « {etat.titre_evenement} »"
-            if etat.on_details is not None:
-                tooltip += " — voir le détail"
-            return CalendrierSpec(
-                "calendar-check", C.SUCCESS, tooltip,
-                etat.on_details is not None, etat.on_details)
-        # Cliquable tant que non associé : raccourci d'association d'un coup d'œil,
-        # en plus de l'item « Associer à la réunion » du menu ⋯ (exhaustif).
-        return CalendrierSpec(
-            "calendar-plus", C.ACCENT_INK,
-            "Un événement du calendrier BlueMind correspond — associer", True, etat.on_associer)
-
-    def _details_bluemind(self, association) -> None:
-        """Détail (lecture seule) de l'événement associé — clic sur l'icône verte de
-        la colonne calendrier ou item « Associé — … » du menu ⋯."""
-        from debrief_meet.ui.bluemind_details import DialogDetailsBluemind
-        DialogDetailsBluemind(association, self).exec()
 
     def _associer_bluemind(self, chemin: Path, evenements) -> None:
         from debrief_meet.ui.bluemind_association import DialogAssociationBluemind
@@ -597,12 +552,11 @@ class ReunionView(QWidget):
     # ── Sélection ──────────────────────────────────────────────────────────────
 
     def _chemins_selectionnes(self) -> list[Path]:
+        """Réunions sélectionnées, dans l'ordre de la liste (la ligne « en cours »,
+        non sélectionnable, n'y figure jamais)."""
         out: list[Path] = []
-        lignes_vues = set()
-        for proxy_idx in self._table.selectionModel().selectedIndexes():
-            if proxy_idx.row() in lignes_vues:
-                continue
-            lignes_vues.add(proxy_idx.row())
+        for proxy_idx in sorted(self._liste.selectionModel().selectedRows(),
+                                key=lambda i: i.row()):
             source = self._proxy.mapToSource(proxy_idx)
             chemin = self._modele.chemin_a_la_ligne(source.row())
             if chemin is not None:
@@ -619,7 +573,7 @@ class ReunionView(QWidget):
 
     # ── Actions simples (mono-cible) ────────────────────────────────────────────
 
-    def _copier(self, chemin: Path) -> None:
+    def _copier(self, chemin: Path) -> bool:
         """Copie brute — jamais de préfixe prompt/lexique : le prompt actif et le
         lexique ne servent plus qu'au CR Mistral (décision du 2026-08-21)."""
         source = chemin
@@ -627,8 +581,11 @@ class ReunionView(QWidget):
         if loc.exists():
             source = loc
         if not source.exists():
-            return
-        texte = source.read_text(encoding="utf-8")
+            return False
+        self._copier_texte(source.read_text(encoding="utf-8"))
+        return True
+
+    def _copier_texte(self, texte: str) -> None:
         if self._presse_papiers:
             self._presse_papiers.copier(texte)
         else:
@@ -637,35 +594,43 @@ class ReunionView(QWidget):
             except Exception:
                 pass
 
-    def _copier_fichier(self, chemin: Path) -> None:
+    def _copier_fichier(self, chemin: Path) -> bool:
         """Pose `transcription.md` lui-même (jamais la version diarizée) dans le
         presse-papiers — collable dans le gestionnaire de fichiers ou un mail."""
         if self._presse_papiers and chemin.exists():
             self._presse_papiers.copier_fichier(chemin)
+            return True
+        return False
 
-    def _copier_cr(self, chemin: Path) -> None:
-        """Copie le CR généré tel quel — pas de préfixe de prompt : contrairement à la
-        transcription (matière première pour un assistant), le CR est déjà rédigé."""
+    def _copier_cr(self, chemin: Path) -> bool:
+        """Copie le CR généré tel quel (Markdown) — pas de préfixe de prompt :
+        contrairement à la transcription, le CR est déjà rédigé."""
         cr = chemin_cr_mistral(chemin)
         if not cr.exists():
-            return
-        texte = cr.read_text(encoding="utf-8")
-        if self._presse_papiers:
-            self._presse_papiers.copier(texte)
-        else:
-            try:
-                subprocess.run(["pbcopy"], input=texte.encode("utf-8"), check=True)
-            except Exception:
-                pass
+            return False
+        self._copier_texte(cr.read_text(encoding="utf-8"))
+        return True
 
-    def _copier_cr_mis_en_forme(self, chemin: Path) -> None:
+    def _copier_cr_texte(self, chemin: Path) -> bool:
+        """Copie le CR en **texte brut** : sans marqueurs Markdown (`**`, `-`…), pour
+        un champ qui n'interprète ni HTML ni Markdown. Passe par le même convertisseur
+        que la copie mise en forme (docs/51), puis le texte du document rendu."""
+        cr = chemin_cr_mistral(chemin)
+        if not cr.exists():
+            return False
+        document = QTextDocument()
+        document.setHtml(convertir(cr.read_text(encoding="utf-8")))
+        self._copier_texte(document.toPlainText())
+        return True
+
+    def _copier_cr_mis_en_forme(self, chemin: Path) -> bool:
         """Copie le CR en HTML (+ repli markdown) : collé dans une note Pipedrive, un
         webmail ou un traitement de texte, il arrive **mis en forme**. Sans ce flavor
         HTML, `**gras**` reste littéral — l'éditeur ne met en forme que ce qu'il reçoit
         déjà en HTML, il n'interprète jamais le markdown d'un texte collé (docs/51)."""
         cr = chemin_cr_mistral(chemin)
         if not cr.exists():
-            return
+            return False
         texte = cr.read_text(encoding="utf-8")
         if self._presse_papiers:
             self._presse_papiers.copier_riche(convertir(texte), texte)
@@ -677,6 +642,7 @@ class ReunionView(QWidget):
                 subprocess.run(["pbcopy"], input=texte.encode("utf-8"), check=True)
             except Exception:
                 pass
+        return True
 
     def _ouvrir(self, chemin: Path) -> None:
         # `open` (macOS) n'existe pas sur Windows — trouvé en test interactif réel
@@ -1073,18 +1039,17 @@ class ReunionView(QWidget):
             self._watcher.removePath(fichier)
         self._chemin_actif = None
 
-    # ── Sélection programmatique (clic sur notification) ─────────────────────────
+    # ── Sélection programmatique (clic sur notification, association, renommage) ──
 
     def selectionner_reunion(self, chemin_md: Path | None) -> None:
-        """Sélectionne la ligne du `.md` donné."""
+        """Sélectionne la réunion du `.md` donné (et elle seule)."""
         self.recharger()
         if chemin_md is None:
             return
         row = self._modele.ligne_pour_chemin(Path(chemin_md))
         if row is None:
             return
-        source_index = self._modele.index(row, 0)
-        proxy_index = self._proxy.mapFromSource(source_index)
-        self._table.selectionModel().clearSelection()
-        self._table.selectRow(proxy_index.row())
-        self._table.scrollTo(proxy_index)
+        if not self._proxy.mapFromSource(self._modele.index(row, 0)).isValid():
+            # Masquée par le filtre courant : on revient à « Toutes » pour la montrer.
+            self._volet.filtres.choisir("toutes")
+        self._selectionner_lignes([row])

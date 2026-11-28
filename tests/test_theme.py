@@ -33,11 +33,11 @@ from PySide6.QtWidgets import (  # noqa: E402
     QStyle,
     QStyleFactory,
     QStyleOptionFocusRect,
+    QStyledItemDelegate,
     QStyleOptionViewItem,
     QTableView,
 )
 
-from debrief_meet.ui.icon_delegate import IconeColonneDelegate  # noqa: E402
 from debrief_meet.ui.theme import StyleSansCadreFocus, installer_style  # noqa: E402
 
 _FOCUS = QStyle.StateFlag.State_HasFocus | QStyle.StateFlag.State_KeyboardFocusChange
@@ -73,7 +73,7 @@ def _cellule(style, etat_focus: bool):
     vue = QTableView()
     vue.setModel(modele)
     vue.setStyle(style)
-    delegue = IconeColonneDelegate(vue)
+    delegue = QStyledItemDelegate(vue)
     opt = QStyleOptionViewItem()
     opt.initFrom(vue)
     opt.widget = vue  # c'est là que le délégué prend son style — pas dans initFrom

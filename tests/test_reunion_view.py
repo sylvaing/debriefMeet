@@ -5,21 +5,26 @@ d'action (bouton bascule) et ligne « en cours » (CHANGELOG_v2 §2/§3).
 """
 from __future__ import annotations
 
+
 import numpy as np
 import pytest
+from pathlib import Path
+
 from PySide6.QtCore import QItemSelectionModel, QObject, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QStyleOptionViewItem
+from PySide6.QtWidgets import QWidget
 from scipy.io import wavfile
 
 from debrief_meet.core.config import Config
 from debrief_meet.core.fichiers import MARQUEUR_EN_ATTENTE, chemin_cr_mistral, chemin_locuteurs
 from debrief_meet.core.modes import MachineEtats, Mode
+from debrief_meet.ui import actions_reunion as A
 from debrief_meet.ui import reunion_view as rv_module
-from debrief_meet.ui.actions_delegate import largeur_colonne
-from debrief_meet.ui.capture_model import COL_ACTIONS_REUNION, COL_CALENDRIER_REUNION
+from debrief_meet.ui.menu_panneau import action_par_libelle
+from debrief_meet.ui.panneau_reunion import ONGLET_CR, ONGLET_TRANSCRIPTION
 from debrief_meet.ui.icones import icone_phosphor, icone_svg_teintee
 from debrief_meet.ui.generateur_cr_mistral import TACHE_CR, TACHE_TRANSCRIPTION
+from debrief_meet.ui.capture_model import JOB_CR_MISTRAL
 from debrief_meet.ui.reunion_view import ReunionView
 from debrief_meet.ui.status_pill import HistoryState
 from debrief_meet.ui.theme import C
@@ -149,93 +154,32 @@ def _reunion_en_attente(tmp_path, nom="2026-03-03_09-00-00", avec_audio=True):
     return md
 
 
-def _ligne_actions(vue: ReunionView, row: int = 0):
-    index = vue._proxy.mapFromSource(vue._modele.index(row, 5))
-    return vue._actions_pour_index(index)
+def _selectionner_md(vue: ReunionView, md) -> None:
+    """Sélectionne UNE réunion par son chemin (via la liste, comme un clic)."""
+    vue._liste.clearSelection()
+    row = vue._modele.ligne_pour_chemin(md)
+    vue._liste.selectionModel().select(
+        vue._proxy.mapFromSource(vue._modele.index(row, 0)),
+        QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
 
 
-def _actions(vue: ReunionView, row: int = 0):
-    """Items du menu ⋯ (exhaustif — contient toutes les actions de la ligne)."""
-    return _ligne_actions(vue, row).menu
+def _barre(vue: ReunionView, md=None) -> A.BarreActions:
+    """Barre d'actions affichée par le panneau pour `md` (ou la sélection courante)."""
+    if md is not None:
+        _selectionner_md(vue, md)
+    detail = vue._panneau.detail()
+    assert detail is not None, "aucune réunion dans le panneau"
+    return detail.barre
 
 
-def _boutons(vue: ReunionView, row: int = 0):
-    """Boutons dédiés de la colonne actions (Générer le CR ▾ + Copier le CR)."""
-    return _ligne_actions(vue, row).boutons
+def _menu_plus(vue: ReunionView, md=None):
+    if md is not None:
+        _selectionner_md(vue, md)
+    return vue._panneau.menu_plus()
 
 
-def _spec(actions, icone):
-    return next(a for a in actions if a.icone == icone)
-
-
-# ── Colonne actions : disponibilité selon l'état ────────────────────────────────
-
-def test_generer_grise_si_locuteurs_existent(qapp, machine, tmp_path):
-    md = _reunion_avec_audio(tmp_path)
-    chemin_locuteurs(md).write_text("loc", encoding="utf-8")
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    generer = _spec(_actions(vue), "users")
-    assert generer.actif is False
-    assert "déjà générés" in generer.tooltip.lower()
-
-
-def test_generer_grise_sans_audio(qapp, machine, tmp_path):
-    dossier = tmp_path / "2026-01-01_10-00-00"
-    dossier.mkdir()
-    md = dossier / "transcription.md"
-    md.write_text("#", encoding="utf-8")
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    actions = _actions(vue)
-    assert _spec(actions, "users").actif is False
-    assert _spec(actions, "microphone-slash").actif is False  # supprimer audio grisé aussi
-
-
-def test_generer_actif_avec_audio_sans_locuteurs(qapp, machine, tmp_path):
-    _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    actions = _actions(vue)
-    assert _spec(actions, "users").actif is True
-    assert _spec(actions, "microphone-slash").actif is True
-
-
-def test_diarization_grise_si_non_configuree(qapp, machine, tmp_path):
-    _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(diar_prete=False))
-    generer = _spec(_actions(vue), "users")
-    assert generer.actif is False
-    assert "non configurée" in generer.tooltip.lower()
-
-
-def test_transcription_non_affectee_par_diarization_non_configuree(qapp, machine, tmp_path):
-    _reunion_en_attente(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(diar_prete=False))
-    transcrire = _spec(_actions(vue), "file-text")
-    assert transcrire.actif is True
-    assert "transcrire" in transcrire.tooltip.lower()
-
-
-def test_bouton_transcrire_grise_sans_audio(qapp, machine, tmp_path):
-    _reunion_en_attente(tmp_path, avec_audio=False)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    transcrire = _spec(_actions(vue), "file-text")
-    assert transcrire.actif is False
-    assert "aucun audio" in transcrire.tooltip.lower()
-
-
-def test_reunion_transcrite_montre_diarization_pas_transcrire(qapp, machine, tmp_path):
-    _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    actions = _actions(vue)
-    assert any(a.icone == "users" for a in actions)
-    assert not any(a.icone == "file-text" for a in actions)
-
-
-def test_action_en_cours_diarization_desactive_le_bouton(qapp, machine, tmp_path):
-    md = _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(job=md, type_job="diarization"))
-    en_cours = _spec(_actions(vue), "clock-counter-clockwise")
-    assert en_cours.actif is False
-    assert "cours" in en_cours.tooltip.lower()
+def _entree(barre: A.BarreActions, libelle: str) -> A.EntreeMenu | None:
+    return next((e for e in barre.menu if e.libelle == libelle), None)
 
 
 def test_listing_exclut_locuteurs(qapp, machine, tmp_path):
@@ -342,7 +286,7 @@ def test_suppression_de_masse_sur_selection(qapp, machine, tmp_path, monkeypatch
     a = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
     b = _reunion_avec_audio(tmp_path, nom="2026-01-02_11-00-00")
     vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    vue._table.selectAll()
+    vue._liste.selectAll()
     monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *a, **k: True)
     vue._tout_supprimer(a)
     assert not a.exists() and not b.exists()
@@ -405,71 +349,6 @@ def test_copier_prefere_la_version_diarizee_brute(qapp, machine, tmp_path):
 
 # ── CR Mistral (docs/42) ─────────────────────────────────────────────────────
 
-def test_cr_mistral_absent_sans_gestionnaire(qapp, machine, tmp_path):
-    _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    actions = _actions(vue)
-    assert not any(a.icone == "notebook" for a in actions)
-
-
-def test_cr_mistral_grise_si_indisponible(qapp, machine, tmp_path):
-    # Grisé (et non masqué) : la fonction reste découvrable, l'infobulle renvoie
-    # vers les Préférences — même état sur le bouton dédié et dans le menu ⋯.
-    _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
-                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral(dispo=False))
-    cr = _spec(_actions(vue), "notebook")
-    assert cr.actif is False
-    assert "non configuré" in cr.tooltip.lower()
-    bouton = _spec(_boutons(vue), "notebook")
-    assert bouton.actif is False
-    assert bouton.tooltip == cr.tooltip
-
-
-def test_cr_mistral_actif_avec_transcript_local(qapp, machine, tmp_path):
-    _reunion_avec_audio(tmp_path)   # .md non placeholder = transcript local exploitable
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
-                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
-    cr = _spec(_actions(vue), "notebook")
-    assert cr.actif is True
-
-
-def test_cr_mistral_actif_avec_audio_sans_transcript(qapp, machine, tmp_path):
-    _reunion_en_attente(tmp_path)   # placeholder (enregistrement seul) mais audio présent
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
-                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
-    cr = _spec(_actions(vue), "notebook")
-    assert cr.actif is True         # repli Voxtral possible (§1)
-
-
-def test_cr_mistral_grise_sans_rien_a_exploiter(qapp, machine, tmp_path):
-    _reunion_en_attente(tmp_path, avec_audio=False)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
-                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
-    cr = _spec(_actions(vue), "notebook")
-    assert cr.actif is False
-    assert "aucune transcription" in cr.tooltip.lower()
-
-
-def test_cr_mistral_en_cours(qapp, machine, tmp_path):
-    md = _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
-                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral(job=md))
-    en_cours = _spec(_actions(vue), "clock-counter-clockwise")
-    assert en_cours.actif is False
-    assert "cr en cours" in en_cours.tooltip.lower()
-
-
-def test_cr_mistral_grise_si_autre_job_diarization_tourne(qapp, machine, tmp_path):
-    md = _reunion_avec_audio(tmp_path, nom="2026-01-02_11-00-00")
-    autre = tmp_path / "2026-01-01_10-00.md"
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(job=autre),
-                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
-    cr = _spec(_actions(vue, row=0), "notebook")
-    assert cr.actif is False
-    assert "cours" in cr.tooltip.lower()
-
-
 def test_generer_cr_mistral_delegue_au_gestionnaire(qapp, machine, tmp_path):
     md = _reunion_avec_audio(tmp_path)
     g = FauxGestionnaireCRMistral()
@@ -511,53 +390,6 @@ def test_generer_cr_mistral_refuse_si_indisponible(qapp, machine, tmp_path):
     assert g.lances == []
 
 
-# ── Boutons dédiés : Générer le CR ▾ + Copier le CR ──────────────────────────────
-
-def test_boutons_dedies_generer_cr_et_copier_cr(qapp, machine, tmp_path):
-    _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
-                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
-    boutons = _boutons(vue)
-    assert [b.icone for b in boutons] == ["notebook", "copy", "file-arrow-up"]
-    generer, copier, _fichier = boutons
-    assert generer.actif is True
-    assert copier.actif is False                    # pas de CR généré → grisé
-    assert "aucun cr" in copier.tooltip.lower()
-
-
-def test_boutons_sans_gestionnaire_cr_seul_copier_reste(qapp, machine, tmp_path):
-    _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    assert [b.icone for b in _boutons(vue)] == ["copy", "file-arrow-up"]
-
-
-def test_bouton_copier_cr_actif_avec_cr(qapp, machine, tmp_path):
-    """Le clic direct copie **mis en forme** — c'est le geste courant (docs/51 §4)."""
-    md = _reunion_avec_audio(tmp_path)
-    chemin_cr_mistral(md).write_text("# CR", encoding="utf-8")
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
-                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
-    copier = _spec(_boutons(vue), "copy")
-    assert copier.actif is True
-    assert copier.tooltip == "Copier le CR mis en forme"
-
-
-def test_menu_contient_copier_le_cr_quand_disponible(qapp, machine, tmp_path):
-    md = _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    assert not any(a.tooltip == "Copier le CR" for a in _actions(vue))
-    chemin_cr_mistral(md).write_text("# CR", encoding="utf-8")
-    vue.recharger()
-    assert any(a.tooltip == "Copier le CR" for a in _actions(vue))
-
-
-def test_menu_commence_par_copier_la_transcription(qapp, machine, tmp_path):
-    _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    assert _actions(vue)[0].tooltip == "Copier la transcription"
-    assert _actions(vue)[1].tooltip == "Copier le fichier de la transcription"
-
-
 # ── Copier le fichier de la transcription ────────────────────────────────────
 
 def test_copier_fichier_pose_transcription_md(qapp, machine, tmp_path):
@@ -580,15 +412,6 @@ def test_copier_fichier_ignore_un_chemin_absent(qapp, machine, tmp_path):
                       gestionnaire=FauxGestionnaire())
     vue._copier_fichier(tmp_path / "absent.md")
     assert pp.fichiers_copies == []
-
-
-def test_bouton_copier_fichier_present_meme_en_attente(qapp, machine, tmp_path):
-    """La transcription.md existe dès le démarrage : le bouton est toujours actif."""
-    _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    bouton = _spec(_boutons(vue), "file-arrow-up")
-    assert bouton.actif is True
-    assert bouton.tooltip == "Copier le fichier de la transcription"
 
 
 def test_copier_cr_copie_le_contenu_brut_sans_prefixe(qapp, machine, tmp_path):
@@ -645,151 +468,6 @@ def test_copie_riche_ignore_une_reunion_sans_cr(qapp, machine, tmp_path):
                       gestionnaire=FauxGestionnaire())
     vue._copier_cr_mis_en_forme(md)
     assert pp.historique_html == [] and pp.historique == []
-
-
-def test_fleche_de_copie_propose_les_deux_formats(qapp, machine, tmp_path):
-    """La flèche liste les DEUX formats, celui du bouton compris — comme la flèche de
-    « Générer le CR » liste tous les prompts sans exclure l'actif."""
-    vue, pp, md = _vue_avec_cr(machine, tmp_path, "**TITRE **")
-    copier = _spec(_boutons(vue), "copy")
-    assert [a.tooltip for a in copier.menu_deroulant] == [
-        "Copier le CR mis en forme", "Copier le CR"]
-
-    copier.menu_deroulant[1].on_click()               # le format brut, par la flèche
-    assert pp.historique_html == []
-    copier.menu_deroulant[0].on_click()
-    assert "<strong>TITRE</strong>" in pp.dernier_html
-
-
-def test_fleche_de_copie_presente_mais_inerte_sans_cr(qapp, machine, tmp_path):
-    """La flèche est peinte même sans CR (colonne de géométrie constante) : son état
-    actif dérive de celui du bouton, que `ActionsDelegate` grise alors."""
-    _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
-                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
-    copier = _spec(_boutons(vue), "copy")
-    assert copier.actif is False
-    assert copier.menu_deroulant is not None          # la flèche existe…
-    assert len(copier.menu_deroulant) == 2            # …et reste inerte via `actif`
-
-
-def test_menu_expose_les_deux_formats_de_copie_du_cr(qapp, machine, tmp_path):
-    """Le menu ⋯ est exhaustif par contrat : les deux formats y figurent."""
-    vue, _pp, _md = _vue_avec_cr(machine, tmp_path, "**TITRE **")
-    tooltips = [a.tooltip for a in _actions(vue)]
-    assert "Copier le CR mis en forme" in tooltips
-    assert "Copier le CR" in tooltips
-
-
-# ── Flèche du bouton Générer le CR : choix ponctuel du prompt ─────────────────────
-
-def test_fleche_absente_avec_un_seul_prompt(qapp, machine, tmp_path):
-    _reunion_avec_audio(tmp_path)
-    cfg = _config(tmp_path)
-    cfg.set("prompts", [{"titre": "CR simple", "contenu": "Simple."}])
-    vue = ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(),
-                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
-    generer = _spec(_boutons(vue), "notebook")
-    assert generer.menu_deroulant is None            # 1 seul prompt → pas de flèche
-
-
-def test_fleche_liste_les_prompts_et_lance_avec_le_prompt_choisi(qapp, machine, tmp_path):
-    md = _reunion_avec_audio(tmp_path)
-    g = FauxGestionnaireCRMistral()
-    cfg = _config(tmp_path)
-    cfg.set("prompts", [{"titre": "CR simple", "contenu": "Simple."},
-                        {"titre": "CR détaillé", "contenu": "Détaillé."}])
-    cfg.set("prompt_actif", 0)
-    cfg.set("mistral_confidentialite_acceptee", True)
-    vue = ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(), gestionnaire_cr_mistral=g)
-    generer = _spec(_boutons(vue), "notebook")
-    assert [a.tooltip for a in generer.menu_deroulant] == ["CR simple", "CR détaillé"]
-
-    generer.menu_deroulant[1].on_click()
-    assert g.lances == [md]
-    assert g.prompts == ["Détaillé."]                # contenu du prompt choisi, ponctuel
-    assert cfg.get("prompt_actif") == 0              # le prompt actif ne change pas
-
-
-def test_fleche_ignore_les_prompts_vides(qapp, machine, tmp_path):
-    _reunion_avec_audio(tmp_path)
-    cfg = _config(tmp_path)
-    cfg.set("prompts", [{"titre": "P1", "contenu": "Un."},
-                        {"titre": "Vide", "contenu": "   "}])
-    vue = ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(),
-                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
-    generer = _spec(_boutons(vue), "notebook")
-    assert generer.menu_deroulant is None            # 1 seul prompt exploitable → pas de flèche
-
-
-def test_clic_principal_lance_avec_le_prompt_actif(qapp, machine, tmp_path):
-    md = _reunion_avec_audio(tmp_path)
-    g = FauxGestionnaireCRMistral()
-    cfg = _config(tmp_path)
-    cfg.set("mistral_confidentialite_acceptee", True)
-    vue = ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(), gestionnaire_cr_mistral=g)
-    _spec(_boutons(vue), "notebook").on_click()
-    assert g.lances == [md]
-    assert g.prompts == [None]                       # None → prompt actif (pipeline)
-
-
-# ── Accord largeur de colonne ↔ boutons réellement produits ───────────────────────
-
-def _vue_max_boutons(machine, tmp_path):
-    """Vue dans la configuration qui produit le MAXIMUM de boutons et de flèches :
-    réunion transcrite avec audio + 2 prompts (→ flèche du bouton Générer) + un CR
-    **réellement présent** (→ bouton de copie actif, donc sa flèche aussi).
-
-    Le CR compte : sans lui `cr_disponible` est faux, et le test ne vérifierait plus
-    le pire cas si la flèche de copie devenait un jour conditionnelle — il passerait
-    quand même, en silence."""
-    md = _reunion_avec_audio(tmp_path)
-    chemin_cr_mistral(md).write_text("**CR **", encoding="utf-8")
-    cfg = _config(tmp_path)
-    cfg.set("prompts", [{"titre": "CR simple", "contenu": "Simple."},
-                        {"titre": "CR détaillé", "contenu": "Détaillé."}])
-    cfg.set("mistral_confidentialite_acceptee", True)
-    return ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(),
-                       gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
-
-
-def test_colonne_actions_dimensionnee_pour_les_boutons_reellement_produits(qapp, machine, tmp_path):
-    """Régression du 2026-08-24 : le 3ᵉ bouton (« Copier le fichier ») avait été
-    ajouté à `_boutons_reunion` sans bouger la largeur de la colonne, restée calée
-    sur 2 boutons — 32 px de trop peu. `test_largeur_colonne_selon_le_nombre_de_boutons` ne
-    voyait rien : il vérifie la formule, pas le nombre de boutons qu'on lui passe."""
-    vue = _vue_max_boutons(machine, tmp_path)
-    boutons = _boutons(vue)
-    nb_fleches = sum(1 for b in boutons if b.menu_deroulant)
-
-    # Les constantes qui dimensionnent la colonne décrivent bien le pire cas réel.
-    assert len(boutons) == rv_module.NB_BOUTONS_REUNION
-    assert nb_fleches == rv_module.NB_FLECHES_REUNION
-    assert (vue._table.columnWidth(COL_ACTIONS_REUNION)
-            == largeur_colonne(len(boutons), nb_fleches=nb_fleches))
-
-
-def test_boutons_actions_ne_debordent_pas_sur_la_colonne_calendrier(qapp, machine, tmp_path):
-    """Le symptôme observé : `ActionsDelegate` construit ses zones depuis le bord
-    DROIT et ne clippe pas, donc une colonne trop étroite peint le bouton le plus à
-    gauche par-dessus l'icône calendrier de la colonne voisine."""
-    vue = _vue_max_boutons(machine, tmp_path)
-    table = vue._table
-    table.resize(1200, 400)
-    index = vue._proxy.mapFromSource(vue._modele.index(0, COL_ACTIONS_REUNION))
-    rect_actions = table.visualRect(index)
-    rect_calendrier = table.visualRect(
-        vue._proxy.mapFromSource(vue._modele.index(0, COL_CALENDRIER_REUNION)))
-    assert rect_actions.width() > 0 and rect_calendrier.width() > 0
-
-    delegate = table.itemDelegateForColumn(COL_ACTIONS_REUNION)
-    option = QStyleOptionViewItem()
-    option.rect = rect_actions
-    zones = delegate._zones(option, _ligne_actions(vue))
-    assert zones
-    for zone in zones:
-        assert zone.rect.left() >= rect_actions.left()
-        assert zone.rect.left() >= rect_calendrier.right()
 
 
 # ── Colonne 0 : icône du traitement a posteriori en cours ────────────────────────
@@ -1159,38 +837,6 @@ def test_pas_de_sync_si_reunion_deja_associee(qapp, machine, tmp_path, monkeypat
     assert g.lances == [md]
 
 
-# ── « Ouvrir le CR » (action présente seulement si le CR existe) ────────────────
-
-def _action_par_tooltip(actions, tooltip):
-    return next((a for a in actions if a.tooltip == tooltip), None)
-
-
-def test_ouvrir_cr_absent_sans_fichier_cr(qapp, machine, tmp_path):
-    _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    assert _action_par_tooltip(_actions(vue), "Ouvrir le CR") is None
-
-
-def test_ouvrir_cr_present_et_ouvre_le_cr(qapp, machine, tmp_path, monkeypatch):
-    md = _reunion_avec_audio(tmp_path)
-    chemin_cr_mistral(md).write_text("# CR\n\nrésumé", encoding="utf-8")
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    action = _action_par_tooltip(_actions(vue), "Ouvrir le CR")
-    assert action is not None and action.actif is True
-    ouverts = []
-    monkeypatch.setattr(vue, "_ouvrir", lambda c: ouverts.append(c))
-    action.on_click()
-    assert ouverts == [chemin_cr_mistral(md)]
-
-
-# ── Barre d'action (bouton bascule) ──────────────────────────────────────────
-
-def test_bouton_bascule_declenche_toggle_reunion(qapp, machine, tmp_path):
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    vue._action_bar._bouton.click()
-    assert machine.mode == Mode.REUNION
-
-
 # ── Ligne « en cours » (CHANGELOG_v2 §3) ─────────────────────────────────────
 
 def test_ligne_en_cours_inseree_en_tete(qapp, machine, tmp_path):
@@ -1203,12 +849,6 @@ def test_ligne_en_cours_inseree_en_tete(qapp, machine, tmp_path):
     assert vue._modele.data(idx_etat, Qt.ItemDataRole.UserRole) == HistoryState.EN_COURS
     idx_titre = vue._modele.index(0, 1)
     assert vue._modele.data(idx_titre) == "Réunion en cours"
-
-
-def test_ligne_en_cours_pas_d_actions(qapp, machine, tmp_path):
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    vue.definir_etat_enregistrement(Mode.REUNION, 5)
-    assert _actions(vue) == []
 
 
 def test_ligne_en_cours_disparait_a_l_arret(qapp, machine, tmp_path):
@@ -1276,222 +916,12 @@ def _store_avec_evenement(tmp_path, debut_ms, fin_ms, titre="Point projet X"):
     return store
 
 
-def test_sans_store_bluemind_pas_daction(qapp, machine, tmp_path):
-    from datetime import datetime
-    _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
-    debut = datetime(2026, 1, 1, 10, 0)
-    _store_avec_evenement(tmp_path, int(debut.timestamp() * 1000), int(debut.timestamp() * 1000) + 1800_000)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())  # pas de store_bluemind
-    icones = [a.icone for a in _actions(vue)]
-    assert rv_module._ICONE_BLUEMIND_ASSOCIER not in icones
-
-
-def test_action_associer_presente_si_correspondance(qapp, machine, tmp_path):
-    from datetime import datetime
-    nom = "2026-01-01_10-00-00"
-    _reunion_avec_audio(tmp_path, nom=nom)
-    debut = datetime(2026, 1, 1, 10, 0)
-    store = _store_avec_evenement(tmp_path, int(debut.timestamp() * 1000), int(debut.timestamp() * 1000) + 1800_000)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(), store_bluemind=store)
-    spec = _spec(_actions(vue), rv_module._ICONE_BLUEMIND_ASSOCIER)
-    assert spec.actif is True
-
-
-def test_colonne_calendrier_cliquable_tant_que_non_associee(qapp, machine, tmp_path):
-    """Tant que la réunion n'est pas associée, l'icône calendrier reste un raccourci
-    cliquable vers l'association — en plus de l'item du menu ⋯ (exhaustif)."""
-    from datetime import datetime
-    nom = "2026-01-01_10-00-00"
-    _reunion_avec_audio(tmp_path, nom=nom)
-    debut = datetime(2026, 1, 1, 10, 0)
-    store = _store_avec_evenement(tmp_path, int(debut.timestamp() * 1000), int(debut.timestamp() * 1000) + 1800_000)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(), store_bluemind=store)
-    index = vue._proxy.mapFromSource(vue._modele.index(0, 5))
-    spec = vue._calendrier_pour_index(index)
-    assert spec.icone == "calendar-plus"
-    assert spec.cliquable is True
-    assert spec.on_click is not None
-
-
-def test_action_absente_sans_correspondance(qapp, machine, tmp_path):
-    from datetime import datetime
-    _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
-    debut = datetime(2026, 6, 1, 10, 0)  # loin de la réunion
-    store = _store_avec_evenement(tmp_path, int(debut.timestamp() * 1000), int(debut.timestamp() * 1000) + 1800_000)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(), store_bluemind=store)
-    icones = [a.icone for a in _actions(vue)]
-    assert rv_module._ICONE_BLUEMIND_ASSOCIER not in icones
-
-
-def test_nommer_locuteurs_present_si_locuteurs_md(qapp, machine, tmp_path):
-    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
-    chemin_locuteurs(md).write_text("# X\n\n**Moi** [00:00] bonjour\n", encoding="utf-8")
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    spec = _spec(_actions(vue), rv_module._ICONE_NOMMER_LOCUTEURS)
-    assert spec.actif is True
-
-
-def test_nommer_locuteurs_absent_sans_locuteurs_md(qapp, machine, tmp_path):
-    _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    icones = [a.icone for a in _actions(vue)]
-    assert rv_module._ICONE_NOMMER_LOCUTEURS not in icones
-
-
-def test_nommer_locuteurs_disponible_sans_store_bluemind(qapp, machine, tmp_path):
-    """F2 n'est pas gatée par la config BlueMind (§7) — utilisable en saisie libre."""
-    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
-    chemin_locuteurs(md).write_text("# X\n\n**Moi** [00:00] bonjour\n", encoding="utf-8")
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())  # store_bluemind=None
-    icones = [a.icone for a in _actions(vue)]
-    assert rv_module._ICONE_NOMMER_LOCUTEURS in icones
-
-
-def test_action_indique_deja_associe(qapp, machine, tmp_path, monkeypatch):
-    """Une fois associé, l'item du menu ⋯ reste présent et **actif** : il ouvre le
-    détail de l'événement (même dialogue que l'icône verte de la colonne)."""
-    from debrief_meet.core.bluemind.association import Association, ecrire
-    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
-    ecrire(md, Association(event_uid="e1", cal_uid="cal", titre="Point projet X",
-                            debut="2026-01-01T10:00:00", invites=[]))
-    store = _store_avec_evenement(tmp_path, 0, 1)  # peu importe, déjà associé
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(), store_bluemind=store)
-    spec = _spec(_actions(vue), rv_module._ICONE_BLUEMIND_ASSOCIE)
-    assert spec.actif is True
-    assert "Point projet X" in spec.tooltip
-
-    ouverts = []
-    monkeypatch.setattr(vue, "_details_bluemind", lambda asso: ouverts.append(asso))
-    spec.on_click()
-    assert len(ouverts) == 1
-    assert ouverts[0].titre == "Point projet X"
-
-
-def test_colonne_calendrier_associee_cliquable_vers_le_detail(qapp, machine, tmp_path, monkeypatch):
-    """L'icône verte « associé » n'est plus passive : cliquer ouvre le détail de
-    l'événement (titre, date, participants retenus/écartés)."""
-    from debrief_meet.core.bluemind.association import Association, InviteAssocie, ecrire
-    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
-    ecrire(md, Association(
-        event_uid="e1", cal_uid="cal", titre="Point projet X", debut="2026-01-01T10:00:00",
-        invites=[InviteAssocie(nom="Jean Dupont", email="jean@ex.com",
-                               part_status="Accepted", organisateur=False, coche=True)]))
-    store = _store_avec_evenement(tmp_path, 0, 1)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(), store_bluemind=store)
-    index = vue._proxy.mapFromSource(vue._modele.index(0, 5))
-    spec = vue._calendrier_pour_index(index)
-    assert spec.icone == "calendar-check"
-    assert spec.cliquable is True
-    assert "voir le détail" in spec.tooltip
-
-    ouverts = []
-    monkeypatch.setattr(vue, "_details_bluemind", lambda asso: ouverts.append(asso))
-    spec.on_click()
-    assert [i.nom for i in ouverts[0].invites] == ["Jean Dupont"]
-
-
-def test_colonne_calendrier_sidecar_illisible_reste_passive(qapp, machine, tmp_path):
-    """Sidecar `bluemind.json` corrompu : la réunion reste « associée » (icône verte)
-    mais il n'y a aucun détail à montrer — l'icône redevient passive."""
-    from debrief_meet.core.bluemind.association import chemin_sidecar
-    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
-    chemin_sidecar(md).write_text("{pas du json", encoding="utf-8")
-    store = _store_avec_evenement(tmp_path, 0, 1)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(), store_bluemind=store)
-    index = vue._proxy.mapFromSource(vue._modele.index(0, 5))
-    spec = vue._calendrier_pour_index(index)
-    assert spec.icone == "calendar-check"
-    assert spec.cliquable is False
-    assert spec.on_click is None
-
-
-# ── Actions en masse (§8.6.4) ────────────────────────────────────────────────
-
-def test_bulk_bar_visible_a_partir_de_deux_lignes(qapp, machine, tmp_path):
-    from PySide6.QtCore import QItemSelectionModel
-    _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
-    _reunion_avec_audio(tmp_path, nom="2026-01-02_11-00-00")
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    assert vue._action_bar._bulk.isHidden()
-    sm = vue._table.selectionModel()
-    for r in range(2):
-        sm.select(vue._proxy.index(r, 0),
-                  QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
-    assert not vue._action_bar._bulk.isHidden()
-
-
-def test_bulk_supprimer_efface_la_selection(qapp, machine, tmp_path, monkeypatch):
-    from PySide6.QtCore import QItemSelectionModel
-    a = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
-    b = _reunion_avec_audio(tmp_path, nom="2026-01-02_11-00-00")
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    sm = vue._table.selectionModel()
-    for r in range(2):
-        sm.select(vue._proxy.index(r, 0),
-                  QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
-    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *a, **k: True)
-    vue._action_bar.demande_supprimer_masse.emit()
-    assert not a.exists() and not b.exists()
-    assert vue._action_bar._bulk.isHidden()   # sélection vidée après recharge
-
-
-def test_bulk_ignorer_audio_sur_selection(qapp, machine, tmp_path, monkeypatch):
-    from PySide6.QtCore import QItemSelectionModel
-    a = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
-    b = _reunion_avec_audio(tmp_path, nom="2026-01-02_11-00-00")
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    sm = vue._table.selectionModel()
-    for r in range(2):
-        sm.select(vue._proxy.index(r, 0),
-                  QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
-    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *a, **k: True)
-    vue._action_bar.demande_ignorer_audio_masse.emit()
-    # audio supprimé, .md conservés
-    assert a.exists() and b.exists()
-    assert not a.with_name("moi.wav").exists()
-    assert not b.with_name("moi.wav").exists()
-
-
-# ── Mode distant (docs/45) ───────────────────────────────────────────────────
-
-def _icones(actions) -> list[str]:
-    return [a.icone for a in actions]
-
-
-def test_distant_pas_d_action_locuteurs_sur_une_reunion_transcrite(
-        qapp, machine, tmp_path, mode_distant):
-    _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    assert "users" not in _icones(_actions(vue))
-
-
-def test_distant_pas_d_action_transcrire_sur_une_reunion_en_attente(
-        qapp, machine, tmp_path, mode_distant):
-    """Sans ce gate, CHAQUE ligne afficherait une icône grisée « Moteur de
-    transcription indisponible » : en distant toute réunion est « en attente » jusqu'à
-    ce que Mistral écrive le transcript."""
-    _reunion_en_attente(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    icones = _icones(_actions(vue))
-    assert "text-aa" not in icones
-    assert "users" not in icones
-
-
-def test_distant_conserve_les_actions_communes(qapp, machine, tmp_path, mode_distant):
-    """Le gate ne doit toucher que ces deux actions."""
-    _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    icones = _icones(_actions(vue))
-    for attendue in ("copy", "arrow-square-out", "folder", "microphone-slash", "trash"):
-        assert attendue in icones, f"action commune perdue : {attendue}"
-
-
 # ── Transcription distante seule (Mistral) — raccourci ⌘T / Ctrl+T ─────────────
 
 def _raccourci_transcrire(vue: ReunionView):
     """Le QShortcut Ctrl+T porté par la table, ou None."""
     cible = QKeySequence(rv_module._RACCOURCI_TRANSCRIRE)
-    for sc in vue._table.findChildren(QShortcut):
+    for sc in vue._liste.findChildren(QShortcut):
         if sc.key() == cible:
             return sc
     return None
@@ -1508,8 +938,8 @@ def _vue_transcription(tmp_path, machine, cfg=None, gestionnaire_cr=None):
 def _selectionner(vue: ReunionView, *rows: int) -> None:
     """Sélectionne des lignes en CUMULANT — `selectRow` remplacerait la sélection à
     chaque appel et le test « plusieurs réunions » n'en verrait jamais qu'une."""
-    vue._table.clearSelection()
-    modele = vue._table.selectionModel()
+    vue._liste.clearSelection()
+    modele = vue._liste.selectionModel()
     for row in rows:
         modele.select(
             vue._proxy.index(row, 0),
@@ -1541,7 +971,7 @@ def test_raccourci_transcription_lance_reellement_le_job(qapp, machine, tmp_path
 def test_raccourci_sans_selection_avertit_et_ne_lance_rien(qapp, machine, tmp_path, monkeypatch):
     _reunion_en_attente(tmp_path)
     vue, g, _ = _vue_transcription(tmp_path, machine)
-    vue._table.clearSelection()
+    vue._liste.clearSelection()
     avertis = []
     monkeypatch.setattr(rv_module.dialogues, "avertir",
                         lambda *_a, **k: avertis.append(k.get("description", "")))
@@ -1681,32 +1111,6 @@ def test_consentement_refuse_ne_lance_rien(qapp, machine, tmp_path, monkeypatch)
     assert cfg.get("mistral_confidentialite_acceptee") in (None, False)
 
 
-def test_transcription_distante_dans_le_menu_avec_le_raccourci_en_infobulle(
-        qapp, machine, tmp_path):
-    _reunion_en_attente(tmp_path)
-    vue, _, _ = _vue_transcription(tmp_path, machine)
-    libelles = [a.tooltip for a in _actions(vue)]
-    assert any("Transcrire via Mistral" in t for t in libelles)
-    # L'infobulle porte le raccourci : c'est ce qui le rend découvrable.
-    assert any(rv_module._RACCOURCI_TRANSCRIRE_LISIBLE in t for t in libelles)
-
-
-def test_transcription_distante_grisee_sans_cle_api(qapp, machine, tmp_path):
-    """Grisée avec sa raison, pas masquée (convention du menu ⋯ exhaustif)."""
-    _reunion_en_attente(tmp_path)
-    vue, _, _ = _vue_transcription(
-        tmp_path, machine, gestionnaire_cr=FauxGestionnaireCRMistral(dispo=False))
-    item = next(a for a in _actions(vue) if "Mistral non configuré" in a.tooltip)
-    assert item.actif is False
-
-
-def test_transcription_distante_grisee_sans_audio(qapp, machine, tmp_path):
-    _reunion_en_attente(tmp_path, avec_audio=False)
-    vue, _, _ = _vue_transcription(tmp_path, machine)
-    item = next(a for a in _actions(vue) if a.tooltip == "Aucun audio à transcrire")
-    assert item.actif is False
-
-
 def test_icone_de_ligne_pendant_une_transcription_distante(qapp, machine, tmp_path):
     """La ligne doit montrer l'opération QUI tourne : une transcription distante
     emprunte `file-text`, pas le `notebook` du CR."""
@@ -1722,7 +1126,7 @@ def test_icone_de_ligne_pendant_un_cr_reste_celle_du_cr(qapp, machine, tmp_path)
     g = FauxGestionnaireCRMistral(job=md, tache=TACHE_CR)
     vue, _, _ = _vue_transcription(tmp_path, machine, gestionnaire_cr=g)
     vue.recharger()
-    assert vue._job_en_cours() == (md, rv_module.JOB_CR_MISTRAL)
+    assert vue._job_en_cours() == (md, JOB_CR_MISTRAL)
 
 
 def test_transcription_terminee_propose_ouvrir_la_transcription(
@@ -1767,3 +1171,671 @@ def test_raccourci_ignore_la_ligne_en_cours_denregistrement(qapp, machine, tmp_p
 
     assert g.transcriptions == []
     assert any("sélectionnez" in d.lower() for d in avertis)
+
+
+# ══ Panneau de détail (docs/54 §4.3) — tests d'EFFET portés de l'ancienne colonne ══
+
+def test_panneau_affiche_la_reunion_selectionnee(qapp, machine, tmp_path):
+    a = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    b = _reunion_avec_audio(tmp_path, nom="2026-01-02_11-00-00")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    # Premier chargement : la plus récente est sélectionnée d'office.
+    assert vue._panneau.detail().chemin == b
+    _selectionner_md(vue, a)
+    assert vue._panneau.detail().chemin == a
+    assert vue._pile_detail.currentWidget() is vue._panneau
+
+
+def test_panneau_vide_sans_selection(qapp, machine, tmp_path):
+    _reunion_avec_audio(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    vue._liste.clearSelection()
+    assert vue._pile_detail.currentWidget() is vue._vide
+
+
+def test_rechargement_du_watcher_met_a_jour_le_panneau(qapp, machine, tmp_path):
+    """Invariant 2026-08-24 : `recharger()` est le point unique ET rafraîchit le
+    panneau. Un CR écrit par un job puis vu par le watcher doit changer l'action
+    principale sans que l'utilisateur re-clique."""
+    md = _reunion_avec_audio(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
+    assert _barre(vue, md).principale.libelle == "Générer le CR"
+    chemin_cr_mistral(md).write_text("**CR **", encoding="utf-8")
+    vue._sur_dossier_change(str(tmp_path))
+    vue._timer_refresh.timeout.emit()          # fin du délai anti-rafale du watcher
+    assert vue._panneau.detail().barre.principale.libelle == "Copier le CR"
+    assert vue._panneau.detail().texte_cr == "**CR **"
+    assert vue._chemins_selectionnes() == [md]  # la sélection survit au modelReset
+
+
+def test_selection_suit_une_reunion_renommee_pendant_un_rechargement(qapp, machine, tmp_path):
+    """Un renommage venu d'ailleurs (association, job) change le dossier : la
+    sélection est retrouvée par le préfixe horodaté (docs/43 §16)."""
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    _selectionner_md(vue, md)
+    nouveau = md.parent.rename(tmp_path / "2026-01-01_10-00-00_point-projet") / "transcription.md"
+    vue.recharger()
+    assert vue._chemins_selectionnes() == [nouveau]
+
+
+# ── Action principale selon l'état (clic réel sur le bouton du panneau) ─────────
+
+def test_transcrit_clic_principal_genere_le_cr_avec_le_prompt_actif(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path)
+    g = FauxGestionnaireCRMistral()
+    cfg = _config(tmp_path)
+    cfg.set("mistral_confidentialite_acceptee", True)
+    vue = ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(), gestionnaire_cr_mistral=g)
+    _selectionner_md(vue, md)
+    vue._panneau.principale.bouton.click()
+    assert g.lances == [md]
+    assert g.prompts == [None]                       # None → prompt actif (pipeline)
+
+
+def test_fleche_generer_lance_avec_le_prompt_choisi_sans_changer_le_prompt_actif(
+        qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path)
+    g = FauxGestionnaireCRMistral()
+    cfg = _config(tmp_path)
+    cfg.set("prompts", [{"titre": "CR simple", "contenu": "Simple."},
+                        {"titre": "CR détaillé", "contenu": "Détaillé."}])
+    cfg.set("prompt_actif", 0)
+    cfg.set("mistral_confidentialite_acceptee", True)
+    vue = ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(), gestionnaire_cr_mistral=g)
+    _selectionner_md(vue, md)
+    assert not vue._panneau.principale.fleche.isHidden()
+    menu = vue._panneau.menu_principale()
+    assert [a.text() for a in menu.actions()] == ["CR simple", "CR détaillé"]
+    action_par_libelle(menu, "CR détaillé").trigger()
+    assert g.lances == [md]
+    assert g.prompts == ["Détaillé."]                # contenu du prompt choisi, ponctuel
+    assert cfg.get("prompt_actif") == 0
+
+
+def test_pas_de_fleche_avec_un_seul_prompt_exploitable(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path)
+    cfg = _config(tmp_path)
+    cfg.set("prompts", [{"titre": "P1", "contenu": "Un."}, {"titre": "Vide", "contenu": "   "}])
+    vue = ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(),
+                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
+    _selectionner_md(vue, md)
+    assert vue._panneau.principale.fleche.isHidden()
+    assert vue._panneau.menu_principale() is None
+
+
+def test_generer_le_cr_sans_cle_ouvre_l_assistant_mistral(qapp, machine, tmp_path, monkeypatch):
+    """Jamais un bouton grisé : sans clé, le geste mène à l'assistant (§4.3)."""
+    md = _reunion_avec_audio(tmp_path)
+    g = FauxGestionnaireCRMistral(dispo=False)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      gestionnaire_cr_mistral=g)
+    ouverts = []
+
+    class FauxAssistant:
+        def __init__(self, config, parent=None):
+            ouverts.append(config)
+
+        def exec(self):
+            g._dispo = True                          # la clé vient d'être posée
+            return 1
+
+    monkeypatch.setattr("debrief_meet.ui.assistant_mistral.AssistantMistral", FauxAssistant)
+    _selectionner_md(vue, md)
+    assert vue._panneau.principale.bouton.isEnabled()
+    vue._panneau.principale.bouton.click()
+    assert len(ouverts) == 1
+    assert g.lances == []                            # l'assistant, pas un envoi
+    # Au retour de l'assistant, le panneau propose le vrai « Générer le CR ».
+    assert vue._panneau.detail().barre.principale.cle == A.GENERER_CR
+
+
+def test_generer_le_cr_propose_l_association_avant_l_envoi(qapp, machine, tmp_path,
+                                                          faux_dialog_association):
+    """3ᵉ porte d'entrée de l'association (docs/42 §4.1), depuis le bouton du panneau."""
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    vue, g = _vue_cr_avec_bluemind(tmp_path, machine, store=_store_correspondant(tmp_path))
+    _selectionner_md(vue, md)
+    vue._panneau.principale.bouton.click()
+    assert len(faux_dialog_association.instances) == 1
+    assert faux_dialog_association.instances[0].contexte_cr is True
+    assert g.lances == [md]
+
+
+def test_audio_seul_local_transcrit_sur_cet_ordinateur(qapp, machine, tmp_path):
+    md = _reunion_en_attente(tmp_path)
+    g = FauxGestionnaire(diar_prete=False)           # diarization absente : sans effet
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=g,
+                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
+    assert _barre(vue, md).principale.libelle == "Transcrire"
+    vue._panneau.principale.bouton.click()
+    assert g.lances_transcription == [md]
+
+
+def test_audio_seul_sans_audio_transcrire_inactif(qapp, machine, tmp_path):
+    md = _reunion_en_attente(tmp_path, avec_audio=False)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    principale = _barre(vue, md).principale
+    assert principale.actif is False
+    assert "aucun audio" in principale.tooltip.lower()
+    assert not vue._panneau.principale.bouton.isEnabled()
+
+
+def test_audio_seul_distant_transcrit_avec_mistral(qapp, machine, tmp_path, mode_distant):
+    md = _reunion_en_attente(tmp_path)
+    g = FauxGestionnaireCRMistral()
+    cfg = _config(tmp_path)
+    cfg.set("mistral_confidentialite_acceptee", True)
+    vue = ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(), gestionnaire_cr_mistral=g)
+    _selectionner_md(vue, md)
+    vue._panneau.principale.bouton.click()
+    assert g.transcriptions == [md]
+
+
+def test_cr_en_cours_indicateur_a_la_place_du_bouton(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral(job=md))
+    barre = _barre(vue, md)
+    assert barre.principale is None
+    assert barre.en_cours == "Génération du CR en cours…"
+    assert vue._panneau.principale.isHidden()
+    assert not vue._panneau.en_cours.isHidden()
+    # Le panneau s'ouvre sur l'onglet du CR qui arrive.
+    assert vue._panneau.onglet() == ONGLET_CR
+
+
+def test_un_job_ailleurs_rend_l_action_principale_inactive(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-02_11-00-00")
+    autre = tmp_path / "2026-01-01_10-00-00" / "transcription.md"
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(job=autre),
+                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
+    principale = _barre(vue, md).principale
+    assert principale.actif is False
+    assert "cours" in principale.tooltip.lower()
+
+
+# ── Copier le CR / la transcription (clics + toasts) ─────────────────────────────
+
+def test_cr_disponible_clic_copie_mis_en_forme(qapp, machine, tmp_path):
+    vue, pp, md = _vue_avec_cr(machine, tmp_path, "**TITRE **")
+    _selectionner_md(vue, md)
+    assert vue._panneau.principale.bouton.text() == "Copier le CR"
+    vue._panneau.principale.bouton.click()
+    assert "<strong>TITRE</strong>" in pp.dernier_html
+    assert not vue._panneau.toast.isHidden()
+    assert "mis en forme" in vue._panneau.toast.text()
+
+
+def test_fleche_du_cr_propose_les_trois_formats(qapp, machine, tmp_path):
+    vue, pp, md = _vue_avec_cr(machine, tmp_path, "**TITRE **\n- point")
+    _selectionner_md(vue, md)
+    menu = vue._panneau.menu_principale()
+    assert [a.text() for a in menu.actions()] == ["Mis en forme", "Texte brut", "Markdown"]
+    action_par_libelle(menu, "Markdown").trigger()
+    assert pp.dernier == "**TITRE **\n- point" and pp.historique_html == []
+    action_par_libelle(menu, "Texte brut").trigger()
+    assert "**" not in pp.dernier and "TITRE" in pp.dernier and "point" in pp.dernier
+    assert pp.historique_html == []
+    action_par_libelle(menu, "Mis en forme").trigger()
+    assert "<strong>TITRE</strong>" in pp.dernier_html
+
+
+def test_copier_la_transcription_clic_copie_brut(qapp, machine, tmp_path):
+    from tests.fakes.adapters import PressePapiersFake
+    md = _reunion_avec_audio(tmp_path)
+    pp = PressePapiersFake()
+    vue = ReunionView(_config(tmp_path), machine, presse_papiers=pp, gestionnaire=FauxGestionnaire())
+    _selectionner_md(vue, md)
+    vue._panneau.copie.bouton.click()
+    assert pp.dernier == md.read_text(encoding="utf-8")
+    assert "Transcription copiée" in vue._panneau.toast.text()
+
+
+def test_fleche_copier_la_transcription_fichier(qapp, machine, tmp_path):
+    from tests.fakes.adapters import PressePapiersFake
+    md = _reunion_avec_audio(tmp_path)
+    pp = PressePapiersFake()
+    vue = ReunionView(_config(tmp_path), machine, presse_papiers=pp, gestionnaire=FauxGestionnaire())
+    _selectionner_md(vue, md)
+    menu = vue._panneau.menu_copie()
+    assert [a.text() for a in menu.actions()] == ["Texte", "Fichier transcription.md"]
+    action_par_libelle(menu, "Fichier transcription.md").trigger()
+    assert pp.fichiers_copies == [md]
+    action_par_libelle(menu, "Texte").trigger()
+    assert pp.dernier == md.read_text(encoding="utf-8")
+
+
+def test_pas_de_copie_de_transcription_sur_un_audio_seul(qapp, machine, tmp_path):
+    md = _reunion_en_attente(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    assert _barre(vue, md).copier_transcription is False
+    assert vue._panneau.copie.isHidden()
+
+
+def test_bouton_dossier_ouvre_le_dossier_de_la_reunion(qapp, machine, tmp_path, monkeypatch):
+    md = _reunion_avec_audio(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    ouverts = []
+    monkeypatch.setattr(vue, "_ouvrir", ouverts.append)
+    _selectionner_md(vue, md)
+    vue._panneau.dossier.click()
+    assert ouverts == [md.parent]
+
+
+def test_ouvrir_dans_l_editeur_ouvre_le_fichier_de_l_onglet(qapp, machine, tmp_path, monkeypatch):
+    md = _reunion_avec_audio(tmp_path)
+    chemin_cr_mistral(md).write_text("# CR\n\nrésumé", encoding="utf-8")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    ouverts = []
+    monkeypatch.setattr(vue, "_ouvrir", ouverts.append)
+    _selectionner_md(vue, md)
+    assert vue._panneau.onglet() == ONGLET_CR        # CR disponible → onglet CR d'office
+    vue._panneau.editeur.click()
+    vue._panneau.onglet_tr.click()
+    vue._panneau.editeur.click()
+    assert ouverts == [chemin_cr_mistral(md), md]
+
+
+def test_regenerer_passe_par_la_confirmation_de_remplacement(qapp, machine, tmp_path, monkeypatch):
+    md = _reunion_avec_audio(tmp_path)
+    chemin_cr_mistral(md).write_text("# CR", encoding="utf-8")
+    g = FauxGestionnaireCRMistral()
+    cfg = _config(tmp_path)
+    cfg.set("prompts", [{"titre": "CR simple", "contenu": "Simple."},
+                        {"titre": "CR full .md", "contenu": "Full."}])
+    cfg.set("mistral_confidentialite_acceptee", True)
+    vue = ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(), gestionnaire_cr_mistral=g)
+    titres = []
+    monkeypatch.setattr(rv_module.dialogues, "confirmer",
+                        lambda *_a, **k: titres.append(k.get("titre", "")) or True)
+    _selectionner_md(vue, md)
+    assert not vue._panneau.regenerer.isHidden()
+    action_par_libelle(vue._panneau.menu_regenerer(), "CR full .md").trigger()
+    assert any("remplacer" in t.lower() for t in titres)
+    assert g.prompts == ["Full."]
+
+
+def test_onglets_textes_vides(qapp, machine, tmp_path):
+    md = _reunion_en_attente(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    _selectionner_md(vue, md)
+    assert vue._panneau.onglet() == ONGLET_TRANSCRIPTION
+    assert vue._panneau.vide_titre.text() == "Pas encore de transcription"
+    vue._panneau.onglet_cr.click()
+    assert vue._panneau.vide_titre.text() == "Pas encore de compte-rendu"
+    assert vue._panneau.vide_texte.text() == "Transcrivez d'abord la réunion."
+
+
+def test_apercu_de_la_transcription_sans_le_titre_ni_les_commentaires(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path)
+    md.write_text("# Point\n<!-- duree_s: 60 -->\n\nMoi — 10:00\nBonjour\n", encoding="utf-8")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    _selectionner_md(vue, md)
+    texte = vue._panneau.detail().texte_transcription
+    assert texte.startswith("Moi — 10:00") and "duree_s" not in texte
+    assert "Bonjour" in vue._panneau.apercu.toPlainText()
+
+
+# ── Menu ⋯ réduit (tableau §4.3) ──────────────────────────────────────────────
+
+def test_menu_plus_transcrit(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
+    libelles = [a.text() for a in _menu_plus(vue, md).actions() if not a.isSeparator()]
+    # Mode local (défaut de la suite) : « Retranscrire avec Mistral ».
+    assert libelles == ["Retranscrire avec Mistral", "Supprimer l'audio (garde le texte)",
+                        "Supprimer la réunion"]
+
+
+def test_menu_plus_audio_seul_supprimer_seulement(qapp, machine, tmp_path):
+    md = _reunion_en_attente(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
+    assert [a.text() for a in _menu_plus(vue, md).actions()] == ["Supprimer la réunion"]
+
+
+def test_menu_retranscrire_lance_la_transcription_mistral(qapp, machine, tmp_path, monkeypatch):
+    md = _reunion_avec_audio(tmp_path)
+    vue, g, _ = _vue_transcription(tmp_path, machine)
+    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *_a, **k: True)
+    entree = _entree(_barre(vue, md), "Retranscrire avec Mistral")
+    assert entree.raccourci == rv_module._RACCOURCI_TRANSCRIRE_LISIBLE
+    action_par_libelle(vue._panneau.menu_plus(), "Retranscrire avec Mistral").trigger()
+    assert g.transcriptions == [md]
+
+
+def test_menu_retranscrire_sans_cle_ouvre_l_assistant(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path)
+    vue, _, _ = _vue_transcription(tmp_path, machine,
+                                   gestionnaire_cr=FauxGestionnaireCRMistral(dispo=False))
+    assert _entree(_barre(vue, md), "Retranscrire avec Mistral").cle == A.ASSISTANT_MISTRAL
+
+
+def test_menu_supprimer_l_audio_inactif_sans_audio(qapp, machine, tmp_path):
+    dossier = tmp_path / "2026-01-01_10-00-00"
+    dossier.mkdir()
+    md = dossier / "transcription.md"
+    md.write_text("# x\n\ntexte", encoding="utf-8")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    assert _entree(_barre(vue, md), "Supprimer l'audio (garde le texte)").actif is False
+
+
+def test_menu_supprimer_la_reunion_efface_le_dossier(qapp, machine, tmp_path, monkeypatch):
+    md = _reunion_avec_audio(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *a, **k: True)
+    action_par_libelle(_menu_plus(vue, md), "Supprimer la réunion").trigger()
+    assert not md.parent.exists()
+    assert vue._pile_detail.currentWidget() is vue._vide
+
+
+def test_menu_supprimer_l_audio_garde_le_texte(qapp, machine, tmp_path, monkeypatch):
+    md = _reunion_avec_audio(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *a, **k: True)
+    action_par_libelle(_menu_plus(vue, md), "Supprimer l'audio (garde le texte)").trigger()
+    assert md.exists() and not md.with_name("moi.wav").exists()
+
+
+def test_raccourci_supprimer_reste_local_a_la_liste(qapp, machine, tmp_path):
+    _reunion_avec_audio(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    cible = QKeySequence(QKeySequence.StandardKey.Delete)
+    raccourcis = [sc for sc in vue._liste.findChildren(QShortcut) if sc.key() == cible]
+    assert raccourcis and all(sc.context() == Qt.ShortcutContext.WidgetShortcut for sc in raccourcis)
+
+
+# ── Locuteurs (mode local) ───────────────────────────────────────────────────
+
+def test_local_identifier_les_locuteurs_lance_la_diarization(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path)
+    g = FauxGestionnaire()
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=g)
+    assert _barre(vue, md).locuteurs.libelle == "Identifier les locuteurs"
+    vue._panneau.locuteurs.click()
+    assert g.lances == [md]
+
+
+def test_local_identifier_sans_modele_ouvre_l_assistant_locuteurs(qapp, machine, tmp_path,
+                                                                  monkeypatch):
+    md = _reunion_avec_audio(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(diar_prete=False))
+    ouverts = []
+
+    class FauxAssistant:
+        def __init__(self, parent=None):
+            ouverts.append(parent)
+
+        def exec(self):
+            return 0
+
+    monkeypatch.setattr("debrief_meet.ui.assistant_diarization.AssistantDiarization", FauxAssistant)
+    assert _barre(vue, md).locuteurs.cle == A.ASSISTANT_LOCUTEURS
+    vue._panneau.locuteurs.click()
+    assert len(ouverts) == 1
+
+
+def test_local_identification_en_cours(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine,
+                      gestionnaire=FauxGestionnaire(job=md, type_job="diarization"))
+    barre = _barre(vue, md)
+    assert barre.locuteurs is None and barre.locuteurs_en_cours is True
+    assert not vue._panneau.locuteurs_en_cours.isHidden()
+
+
+def test_local_locuteurs_detectes_nommer_avec_le_compte(qapp, machine, tmp_path, monkeypatch):
+    md = _reunion_avec_audio(tmp_path)
+    chemin_locuteurs(md).write_text(
+        "**Présent 1** [00:00] bonjour\n**Distant 1** [00:05] salut\n**Moi** [00:09] ok\n",
+        encoding="utf-8")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    nommes = []
+    monkeypatch.setattr(vue, "_nommer_locuteurs", nommes.append)
+    assert _barre(vue, md).locuteurs.libelle == "Nommer les locuteurs (3)"
+    vue._panneau.locuteurs.click()
+    assert nommes == [md]
+
+
+def test_local_locuteurs_nommes_bouton_disparait_menu_renommer(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path)
+    chemin_locuteurs(md).write_text("**Alix** [00:00] bonjour\n**Moi** [00:05] salut\n",
+                                    encoding="utf-8")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    barre = _barre(vue, md)
+    assert barre.locuteurs is None
+    assert _entree(barre, "Renommer les locuteurs") is not None
+    # Aperçu : la version diarizée (les prénoms), pas la transcription brute.
+    assert "Alix" in vue._panneau.detail().texte_transcription
+
+
+def test_distant_aucun_bouton_locuteurs(qapp, machine, tmp_path, mode_distant):
+    md = _reunion_avec_audio(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
+    barre = _barre(vue, md)
+    assert barre.locuteurs is None
+    assert [e.libelle for e in barre.menu][0] == "Retranscrire"
+
+
+# ── En-tête : participants / association BlueMind (docs/54 §4.3, §4.6) ──────────
+
+def test_sans_bluemind_aucune_zone_d_association(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    _selectionner_md(vue, md)
+    assert vue._panneau.detail().correspondances is None
+    assert vue._panneau._zone_bluemind.isHidden()
+    # Sans BlueMind, le filtre « Non associées » ne trierait rien : masqué.
+    assert vue._volet.filtres.puces["non_associees"].isHidden()
+
+
+def test_bouton_associer_avec_le_nombre_de_correspondances(qapp, machine, tmp_path,
+                                                          faux_dialog_association):
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      store_bluemind=_store_correspondant(tmp_path))
+    _selectionner_md(vue, md)
+    assert vue._panneau.detail().correspondances == 1
+    vue._panneau.association_demandee.emit()     # clic sur « Associer à un événement… »
+    assert len(faux_dialog_association.instances) == 1
+    assert faux_dialog_association.instances[0].contexte_cr is False
+
+
+def test_clic_sur_le_bouton_associer_ouvre_la_feuille(qapp, machine, tmp_path,
+                                                     faux_dialog_association):
+    """Effet du vrai clic souris sur la zone, pas seulement du signal."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      store_bluemind=_store_correspondant(tmp_path))
+    _selectionner_md(vue, md)
+    zone = vue._panneau.findChild(QWidget, "boutonAssocier")
+    assert zone is not None
+    QTest.mouseClick(zone, Qt.MouseButton.LeftButton, pos=QPoint(5, 5))
+    assert len(faux_dialog_association.instances) == 1
+
+
+def test_associee_participants_coches_dans_l_en_tete(qapp, machine, tmp_path, monkeypatch):
+    from debrief_meet.core.bluemind.association import Association, InviteAssocie, ecrire
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    ecrire(md, Association(
+        event_uid="e1", cal_uid="cal", titre="Point projet X", debut="2026-01-01T10:00:00",
+        invites=[InviteAssocie(nom="Jean Dupont", email="j@ex.com", part_status="Accepted",
+                               organisateur=False, coche=True),
+                 InviteAssocie(nom="Absent", email="a@ex.com", part_status="Declined",
+                               organisateur=False, coche=False)]))
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      store_bluemind=_store_avec_evenement(tmp_path, 0, 1))
+    _selectionner_md(vue, md)
+    detail = vue._panneau.detail()
+    assert detail.associe and detail.participants == ("Jean Dupont",)
+    # Changer d'événement sans aucun événement correspondant : message, pas de feuille vide.
+    avertis = []
+    monkeypatch.setattr(rv_module.dialogues, "avertir",
+                        lambda *_a, **k: avertis.append(k.get("description", "")))
+    vue._panneau.association_demandee.emit()
+    assert any("aucun événement" in d.lower() for d in avertis)
+
+
+def test_sidecar_illisible_associee_sans_participants(qapp, machine, tmp_path):
+    from debrief_meet.core.bluemind.association import chemin_sidecar
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    chemin_sidecar(md).write_text("{pas du json", encoding="utf-8")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      store_bluemind=_store_avec_evenement(tmp_path, 0, 1))
+    _selectionner_md(vue, md)
+    assert vue._panneau.detail().associe is True
+    assert vue._panneau.detail().participants == ()
+
+
+# ── Filtres (docs/54 §4.2) ───────────────────────────────────────────────────
+
+def test_filtres_sans_cr_et_non_associees_avec_compteurs(qapp, machine, tmp_path):
+    from debrief_meet.core.bluemind.association import Association, ecrire
+    a = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    b = _reunion_avec_audio(tmp_path, nom="2026-01-02_11-00-00")
+    c = _reunion_avec_audio(tmp_path, nom="2026-01-03_12-00-00")
+    chemin_cr_mistral(a).write_text("# CR", encoding="utf-8")
+    ecrire(b, Association(event_uid="e", cal_uid="c", titre="T", debut="2026-01-02T11:00:00",
+                          invites=[]))
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      store_bluemind=_store_avec_evenement(tmp_path, 0, 1))
+    puces = vue._volet.filtres.puces
+    assert puces["toutes"].text().endswith("3")
+    assert puces["sans_cr"].text().endswith("2")
+    assert puces["non_associees"].text().endswith("2")
+    puces["sans_cr"].click()
+    assert vue._proxy.rowCount() == 2
+    puces["non_associees"].click()
+    visibles = {vue._modele.chemin_a_la_ligne(vue._proxy.mapToSource(vue._proxy.index(r, 0)).row())
+                for r in range(vue._proxy.rowCount())}
+    assert visibles == {a, c}
+    puces["toutes"].click()
+    assert vue._proxy.rowCount() == 3
+
+
+def test_selectionner_une_reunion_masquee_par_le_filtre_le_retire(qapp, machine, tmp_path):
+    a = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    chemin_cr_mistral(a).write_text("# CR", encoding="utf-8")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    vue._volet.filtres.puces["sans_cr"].click()
+    vue.selectionner_reunion(a)                  # ex. clic sur une notification
+    assert vue._chemins_selectionnes() == [a]
+    assert vue._volet.filtres.filtre() == "toutes"
+
+
+# ── Sélection multiple (docs/54 §4.4) ────────────────────────────────────────
+
+def test_selection_multiple_remplace_le_detail(qapp, machine, tmp_path):
+    a = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    b = _reunion_avec_audio(tmp_path, nom="2026-01-02_11-00-00")
+    from debrief_meet.core.fichiers import definir_duree
+    definir_duree(a, 22 * 60)
+    definir_duree(b, 72 * 60)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    _selectionner(vue, 0, 1)
+    assert vue._pile_detail.currentWidget() is vue._panneau_selection
+    ps = vue._panneau_selection
+    assert ps.titre.text() == "2 réunions sélectionnées"
+    assert ps.duree.text() == "1 h 34 d'enregistrement au total"
+    assert ps.bouton_supprimer.text() == "Supprimer les 2 réunions"
+
+
+def test_selection_multiple_supprimer_efface_la_selection(qapp, machine, tmp_path, monkeypatch):
+    a = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    b = _reunion_avec_audio(tmp_path, nom="2026-01-02_11-00-00")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    _selectionner(vue, 0, 1)
+    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *a, **k: True)
+    vue._panneau_selection.bouton_supprimer.click()
+    assert not a.exists() and not b.exists()
+    assert vue._pile_detail.currentWidget() is vue._vide
+
+
+def test_selection_multiple_supprimer_l_audio(qapp, machine, tmp_path, monkeypatch):
+    a = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    b = _reunion_avec_audio(tmp_path, nom="2026-01-02_11-00-00")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    _selectionner(vue, 0, 1)
+    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *a, **k: True)
+    vue._panneau_selection.bouton_audio.click()
+    assert a.exists() and b.exists()
+    assert not a.with_name("moi.wav").exists() and not b.with_name("moi.wav").exists()
+
+
+def test_selection_multiple_tout_deselectionner(qapp, machine, tmp_path):
+    _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    _reunion_avec_audio(tmp_path, nom="2026-01-02_11-00-00")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    _selectionner(vue, 0, 1)
+    vue._panneau_selection.bouton_deselection.click()
+    assert vue._chemins_selectionnes() == []
+    assert vue._pile_detail.currentWidget() is vue._vide
+
+
+def test_ligne_en_cours_jamais_dans_la_selection(qapp, machine, tmp_path):
+    _reunion_avec_audio(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    vue.definir_etat_enregistrement(Mode.REUNION, 5)
+    vue._liste.selectAll()
+    assert Path() not in vue._chemins_selectionnes()
+    assert len(vue._chemins_selectionnes()) == 1
+
+
+# ── Renommer en place (docs/54 §4.7) ─────────────────────────────────────────
+
+def test_renommer_au_crayon_puis_entree_renomme_le_dossier(qapp, machine, tmp_path):
+    from debrief_meet.core.fichiers import titre_reunion
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    _selectionner_md(vue, md)
+    vue._panneau._crayon.click()
+    assert vue._panneau.renommage_en_cours()
+    vue._panneau.champ_titre.setText("Point projet X")
+    vue._panneau.champ_titre.returnPressed.emit()      # Entrée
+    nouveau = tmp_path / "2026-01-01_10-00-00_Point-projet-X" / "transcription.md"
+    assert not md.parent.exists() and nouveau.exists()
+    assert titre_reunion(nouveau) == "Point projet X"
+    assert vue._chemins_selectionnes() == [nouveau]    # la sélection suit le renommage
+    assert vue._panneau.detail().titre == "Point projet X"
+    assert not vue._panneau.renommage_en_cours()
+    assert "renommée" in vue._panneau.toast.text()
+
+
+def test_renommer_echap_annule(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    _selectionner_md(vue, md)
+    vue._panneau.commencer_renommage()
+    vue._panneau.champ_titre.setText("Autre")
+    echap = [sc for sc in vue._panneau.champ_titre.findChildren(QShortcut)
+             if sc.key() == QKeySequence(Qt.Key.Key_Escape)]
+    assert echap
+    echap[0].activated.emit()
+    assert not vue._panneau.renommage_en_cours()
+    assert md.exists()
+
+
+def test_f2_ouvre_le_renommage_et_reste_local_a_la_liste(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    _selectionner_md(vue, md)
+    f2 = [sc for sc in vue._liste.findChildren(QShortcut) if sc.key() == QKeySequence(Qt.Key.Key_F2)]
+    assert f2 and f2[0].context() == Qt.ShortcutContext.WidgetShortcut
+    f2[0].activated.emit()
+    assert vue._panneau.renommage_en_cours()
+    assert vue._panneau.champ_titre.text() == vue._panneau.detail().titre
+
+
+def test_f2_sans_effet_sur_une_selection_multiple(qapp, machine, tmp_path):
+    _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    _reunion_avec_audio(tmp_path, nom="2026-01-02_11-00-00")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    _selectionner(vue, 0, 1)
+    vue._renommer_selection()
+    assert not vue._panneau.renommage_en_cours()
