@@ -20,8 +20,11 @@ class EtatVisuel(Enum):
     REPOS          : aucune activité — icône template monochrome (s'adapte à la barre).
     ENREGISTREMENT : capture audio en cours — rouge.
     TRANSCRIPTION  : traitement en cours (job a posteriori de l'Historique) — orange.
-    TERMINE        : transcription terminée — vert, bref, puis retour REPOS.
-    ERREUR         : échec de transcription — gris, bref, puis retour REPOS.
+    TERMINE        : traitement terminé — vert, bref (puis RESULTAT_A_VOIR ou REPOS).
+    ERREUR         : un traitement a échoué — icône de repos + pastille rouge, jusqu'à
+                     l'ouverture de la réunion en échec (docs/54 §4.12).
+    RESULTAT_A_VOIR: un résultat attend — icône de repos + pastille bleue, jusqu'à
+                     l'ouverture de la réunion concernée (docs/54 §4.12).
     """
 
     REPOS = auto()
@@ -29,6 +32,7 @@ class EtatVisuel(Enum):
     TRANSCRIPTION = auto()
     TERMINE = auto()
     ERREUR = auto()
+    RESULTAT_A_VOIR = auto()
 
 
 class MachineEtats(QObject):

@@ -65,7 +65,11 @@ class C:  # ----- Couleurs (hex) -----
     # #3D4351 y était invisible : constaté sur le poste du premier utilisateur Linux.
     TRAY_IDLE_BARRE_SOMBRE = "#FFFFFF"
     TRAY_RECORDING = "#FF3B30"; TRAY_TRANSCRIBE = JOB
-    TRAY_DONE = "#34C759"; TRAY_ERROR = "#8E8E93"
+    TRAY_DONE = "#34C759"
+    # Pastilles posées sur l'icône de REPOS (docs/54 §4.12) : un résultat attend
+    # d'être vu (bleu de l'accent) / un traitement a échoué (rouge de l'enregistrement).
+    TRAY_PASTILLE_A_VOIR = ACCENT
+    TRAY_PASTILLE_ERREUR = TRAY_RECORDING
 
 
 def color(hex_str: str) -> QColor:

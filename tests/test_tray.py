@@ -144,26 +144,26 @@ def test_sur_reunion_demarree_sans_evenement_en_attente_no_op(qapp, tmp_path):
 
 @pytest.mark.parametrize("mode", ["mode_local", "mode_distant"])
 def test_menu_a_les_actions_attendues_dans_l_ordre(qapp, tmp_path, mode, request):
-    """Plus d'entrée Dictée ni Journal, dans les deux modes (docs/54 §5)."""
+    """Plus d'entrée Dictée ni Journal, dans les deux modes (docs/54 §5) ; menu de
+    repos de docs/54 §4.12 — « Exporter le diagnostic… » a quitté le tray. Les autres
+    états et le déclenchement de chaque entrée : `test_tray_etats.py`."""
     request.getfixturevalue(mode)
     machine = MachineEtats()
     cfg = _config(tmp_path)
     fenetre = FenetrePrincipale(machine, cfg)
     tray = IconeTray(machine, cfg, fenetre_principale=fenetre)
-    libelles = [a.text() for a in tray._menu.actions() if a.text()]
-    assert libelles == [
-        "Démarrer Réunion",
-        "Ouvrir debriefMeet", "Préférences…",
-        "Exporter le diagnostic…", "Quitter",
+    assert tray.entrees_visibles() == [
+        "Démarrer une réunion", "Ouvrir debriefMeet", "Préférences…", "──", "Quitter",
     ]
 
 
-def test_ouvrir_debriefmeet_est_l_action_par_defaut(qapp, tmp_path):
+def test_demarrer_une_reunion_est_l_action_par_defaut_au_repos(qapp, tmp_path):
+    """Maquette `Tray` : l'action principale de l'état est en tête et en gras."""
     machine = MachineEtats()
     cfg = _config(tmp_path)
     fenetre = FenetrePrincipale(machine, cfg)
     tray = IconeTray(machine, cfg, fenetre_principale=fenetre)
-    assert tray._menu.defaultAction().text() == "Ouvrir debriefMeet"
+    assert tray._menu.defaultAction().text() == "Démarrer une réunion"
 
 
 def test_pas_de_menu_contextuel_qt_attache(qapp, tmp_path, monkeypatch):

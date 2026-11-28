@@ -400,7 +400,10 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     # Arbitre unique de la couleur d'icône : orchestrateurs (rouge prioritaire) +
     # jobs de l'Historique (orange — transcription locale, locuteurs, CR Mistral).
     from debrief_meet.ui.arbitre_etat_visuel import ArbitreEtatVisuel
-    arbitre_etat = ArbitreEtatVisuel(parent=app)
+    # Pastilles « à voir » / « en échec » (docs/54 §4.12) : posées à la fin d'un job,
+    # sauf si la réunion est déjà sous les yeux ; retirées à son ouverture.
+    arbitre_etat = ArbitreEtatVisuel(parent=app, est_affichee=fenetre.montre_reunion)
+    fenetre.reunion_ouverte.connect(arbitre_etat.reunion_ouverte)
     arbitre_etat.etat_change.connect(tray.definir_etat_visuel)
     arbitre_etat.etat_change.connect(fenetre.definir_etat_visuel)
     arbitre_etat.suivre_gestionnaire(gestionnaire_diar, "jobs_locaux")

@@ -1,7 +1,9 @@
 """Icône WaveMark par état d'activité (`EtatVisuel`) — tray et toolbar de la
 fenêtre principale (source unique, cf. IMPLEMENTATION_SPEC.md §8).
 
-REPOS = monochrome ; les autres états sont pleins, colorés selon `theme.C.TRAY_*`.
+REPOS = monochrome ; ENREGISTREMENT / TRANSCRIPTION / TERMINE sont pleins, colorés
+selon `theme.C.TRAY_*` ; ERREUR et RESULTAT_A_VOIR (docs/54 §4.12) sont l'icône de
+REPOS de la même barre + une pastille rouge / bleue composée par nos soins.
 
 Le rendu du REPOS dépend de la **couleur de la barre système**, pas du thème de
 l'application :
@@ -47,17 +49,28 @@ def repos_pour(barre_sombre: bool) -> tuple[str, bool, bool]:
     return (C.TRAY_IDLE, False, True)
 
 
-_REPOS = repos_pour(_BARRE_SOMBRE)
-
 _COULEURS_ETAT: dict[EtatVisuel, tuple[str, bool, bool]] = {
-    EtatVisuel.REPOS: _REPOS,
     EtatVisuel.ENREGISTREMENT: (C.TRAY_RECORDING, True, False),
     EtatVisuel.TRANSCRIPTION: (C.TRAY_TRANSCRIBE, True, False),
     EtatVisuel.TERMINE: (C.TRAY_DONE, True, False),
-    EtatVisuel.ERREUR: (C.TRAY_ERROR, True, False),
+}
+
+# États « repos + pastille » (docs/54 §4.12) : l'icône de repos de la barre, plus un
+# disque composé par nos soins — jamais un template (cf. `wavemark_icon`).
+PASTILLES: dict[EtatVisuel, str] = {
+    EtatVisuel.ERREUR: C.TRAY_PASTILLE_ERREUR,
+    EtatVisuel.RESULTAT_A_VOIR: C.TRAY_PASTILLE_A_VOIR,
 }
 
 
-def icone_wavemark_pour_etat(etat: EtatVisuel, taille: int = 22) -> QIcon:
-    couleur, rempli, masque = _COULEURS_ETAT[etat]
-    return wavemark_icon(taille, couleur, filled=rempli, masque=masque)
+def icone_wavemark_pour_etat(etat: EtatVisuel, taille: int = 22,
+                             barre_sombre: bool | None = None) -> QIcon:
+    """`barre_sombre` : None = celle de la plateforme courante ; forcé pour les rendus
+    de vérification et les tests (les deux barres depuis n'importe quel poste)."""
+    sombre = _BARRE_SOMBRE if barre_sombre is None else barre_sombre
+    if etat in _COULEURS_ETAT:
+        couleur, rempli, masque = _COULEURS_ETAT[etat]
+        return wavemark_icon(taille, couleur, filled=rempli, masque=masque)
+    couleur, rempli, masque = repos_pour(sombre)
+    return wavemark_icon(taille, couleur, filled=rempli, masque=masque,
+                         pastille=PASTILLES.get(etat))

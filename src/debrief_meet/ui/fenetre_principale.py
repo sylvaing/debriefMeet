@@ -6,6 +6,7 @@ depuis la refonte (Dictée et Journal retirés, docs/54 §5).
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import QSize, Qt, Signal
@@ -33,12 +34,13 @@ from debrief_meet.ui.recording_controller import RecordingController
 from debrief_meet.ui.reunion_view import ReunionView
 from debrief_meet.ui.theme import C
 
-# Couleur du logo par état d'activité (None = couleur de marque).
+# Couleur du logo par état d'activité (None = couleur de marque). Les états à
+# pastille (ERREUR, RESULTAT_A_VOIR — docs/54 §4.12) gardent la couleur de marque :
+# ils signalent depuis le tray ce que la liste, dans la fenêtre, montre déjà.
 _COULEURS_LOGO = {
     EtatVisuel.ENREGISTREMENT: C.TRAY_RECORDING,
     EtatVisuel.TRANSCRIPTION: C.TRAY_TRANSCRIBE,
     EtatVisuel.TERMINE: C.TRAY_DONE,
-    EtatVisuel.ERREUR: C.TRAY_ERROR,
 }
 
 # Identifiants **stables** des pages (ids du QButtonGroup) — et non des positions dans
@@ -57,6 +59,8 @@ class FenetrePrincipale(QMainWindow):
     # Clic sur le badge « Mise à jour X disponible » de la toolbar (docs/53) — câblé
     # par `ui/maj_actions.brancher`.
     maj_cliquee = Signal()
+    # Relais de `ReunionView.reunion_ouverte` (pastilles du tray, docs/54 §4.12).
+    reunion_ouverte = Signal(object)
 
     def __init__(
         self,
@@ -96,6 +100,7 @@ class FenetrePrincipale(QMainWindow):
         self._ajouter_page(PAGE_PREFERENCES, self._preferences_view)
         # « Vérifier le micro » d'un échec « aucun son » (docs/54 §4.8).
         self._reunion_view.preferences_demandees.connect(self.afficher_preferences)
+        self._reunion_view.reunion_ouverte.connect(self.reunion_ouverte)
 
         toolbar = self._construire_toolbar()
 
@@ -189,6 +194,20 @@ class FenetrePrincipale(QMainWindow):
         Réunion et sélectionne la ligne visée."""
         self.afficher_reunion()
         self._reunion_view.selectionner_reunion(chemin_md)
+
+    def montre_reunion(self, chemin_md) -> bool:
+        """La réunion est-elle sous les yeux de l'utilisateur : fenêtre visible et
+        active, page Réunion, et c'est elle (seule) qui occupe le panneau ? Comparé par
+        identité horodatée — le dossier a pu être renommé pendant le job."""
+        if not (self.isVisible() and self.isActiveWindow()):
+            return False
+        if self._pages.currentIndex() != self._index_pages[PAGE_REUNION]:
+            return False
+        affichee = self._reunion_view.reunion_affichee()
+        if affichee is None:
+            return False
+        from debrief_meet.core.fichiers import identite_reunion
+        return identite_reunion(Path(affichee)) == identite_reunion(Path(str(chemin_md)))
 
     def definir_reunion_active(self, chemin_md) -> None:
         """Relais de `OrchestrateurReunion.reunion_demarree` (docs/43 §9) — la page

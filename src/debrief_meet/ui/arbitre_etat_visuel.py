@@ -8,10 +8,20 @@ sans aucun retour visuel. Cet arbitre fusionne les deux sources :
 
 * l'état des orchestrateurs **gagne toujours** (le rouge enregistrement prime sur
   l'orange d'un job) ;
-* sinon, un flash bref de fin de job (vert TERMINE / gris ERREUR) ;
+* sinon, un flash bref de fin de job réussi (vert TERMINE, 3 s) ;
 * sinon, un job en cours ⇒ orange TRANSCRIPTION — y compris au retour à IDLE d'un
   enregistrement pendant lequel un job tournait encore ;
+* sinon, une réunion **en échec** non encore ouverte ⇒ ERREUR (pastille rouge) ;
+* sinon, une réunion dont le **résultat attend** d'être vu ⇒ RESULTAT_A_VOIR
+  (pastille bleue) ;
 * sinon REPOS.
+
+Priorité de docs/54 §4.12 : Enregistrement › Traitement › Erreur › Résultat à voir ›
+Repos. Les deux ensembles de réunions sont indexés par `identite_reunion` (préfixe
+horodaté du dossier) : un renommage pendant ou après le job (association BlueMind,
+édition du titre) ne les désynchronise pas. Ils se vident quand la réunion est
+**ouverte** — sélectionnée dans la liste (`reunion_ouverte`, câblé dans `__main__`) —
+ou déjà affichée au moment où le job finit (`est_affichee`).
 
 Les connexions directes `orchestrateur → tray/fenêtre` sont remplacées par
 `orchestrateur → arbitre → tray/fenêtre` (câblage dans `__main__`). L'arbitre
@@ -19,8 +29,12 @@ n'émet que sur changement effectif — les repaints d'icône ne sont pas gratui
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+from pathlib import Path
+
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
+from debrief_meet.core.fichiers import identite_reunion
 from debrief_meet.core.modes import EtatVisuel
 
 # Paires (fin_ok, fin_échec) qu'un gestionnaire peut exposer — une par tâche qu'il sait
@@ -39,12 +53,21 @@ class ArbitreEtatVisuel(QObject):
     etat_change = Signal(object)  # EtatVisuel
 
     def __init__(self, parent: QObject | None = None,
-                 delai_flash_ms: int = _DELAI_FLASH_MS) -> None:
+                 delai_flash_ms: int = _DELAI_FLASH_MS,
+                 est_affichee: Callable[[Path], bool] | None = None) -> None:
+        """`est_affichee(md)` : la réunion est-elle sous les yeux de l'utilisateur au
+        moment où son job finit (fenêtre active, réunion affichée dans le panneau) ?
+        Si oui, pas de pastille — il voit déjà le résultat ou le bandeau d'échec, et
+        la pastille resterait jusqu'à ce qu'il re-sélectionne une réunion déjà
+        sélectionnée."""
         super().__init__(parent)
         self._delai_flash_ms = delai_flash_ms
+        self._est_affichee = est_affichee
         self._etat_orchestrateur = EtatVisuel.REPOS
         self._jobs: set[str] = set()
         self._flash: EtatVisuel | None = None
+        self._a_voir: set[str] = set()
+        self._en_echec: set[str] = set()
         self._dernier_emis: EtatVisuel | None = None
 
     # ── Câblage ──────────────────────────────────────────────────────────────
@@ -63,16 +86,36 @@ class ArbitreEtatVisuel(QObject):
         laisserait la clé dans `_jobs` pour le reste de la session — icône bloquée sur
         l'orange, sans aucune erreur. D'où la boucle plutôt que trois `connect` en dur,
         et le test qui exige que chaque signal de fin du gestionnaire y figure."""
-        gestionnaire.demarre.connect(lambda _md, c=cle: self._sur_job_demarre(c))
+        gestionnaire.demarre.connect(lambda md, c=cle: self._sur_job_demarre(c, md))
         for nom_termine, nom_echoue in PAIRES_FIN:
             termine = getattr(gestionnaire, nom_termine, None)
             echoue = getattr(gestionnaire, nom_echoue, None)
             if termine is None or echoue is None:
                 continue
             termine.connect(
-                lambda _md, _sortie, c=cle: self._sur_job_fini(c, EtatVisuel.TERMINE))
+                lambda md, _sortie, c=cle: self._sur_job_fini(c, md, succes=True))
             echoue.connect(
-                lambda _md, _msg, c=cle: self._sur_job_fini(c, EtatVisuel.ERREUR))
+                lambda md, _msg, c=cle: self._sur_job_fini(c, md, succes=False))
+
+    # ── Ouverture d'une réunion ──────────────────────────────────────────────
+
+    @Slot(object)
+    def reunion_ouverte(self, md) -> None:
+        """La réunion `md` vient d'être ouverte (sélectionnée dans la liste) : ses
+        pastilles « à voir » et « en échec » tombent. Le bandeau d'échec, lui, reste
+        dans le panneau — la pastille ne sert qu'à attirer l'œil depuis la barre."""
+        ident = _identite(md)
+        if ident is None:
+            return
+        self._a_voir.discard(ident)
+        self._en_echec.discard(ident)
+        self._emettre()
+
+    def reunions_a_voir(self) -> frozenset[str]:
+        return frozenset(self._a_voir)
+
+    def reunions_en_echec(self) -> frozenset[str]:
+        return frozenset(self._en_echec)
 
     # ── Événements ───────────────────────────────────────────────────────────
 
@@ -81,17 +124,44 @@ class ArbitreEtatVisuel(QObject):
         self._etat_orchestrateur = etat
         self._emettre()
 
-    def _sur_job_demarre(self, cle: str) -> None:
+    def _sur_job_demarre(self, cle: str, md=None) -> None:
         self._jobs.add(cle)
         self._flash = None
+        ident = _identite(md)
+        if ident is not None:
+            # Un nouveau lancement remplace l'échec précédent (même règle que le
+            # bandeau du panneau, `CaptureModel.definir_echec`, docs/54 §4.8).
+            self._en_echec.discard(ident)
         self._emettre()
 
-    def _sur_job_fini(self, cle: str, flash: EtatVisuel) -> None:
+    def _sur_job_fini(self, cle: str, md, succes: bool) -> None:
         self._jobs.discard(cle)
-        self._flash = flash
+        ident = _identite(md)
+        sous_les_yeux = ident is not None and self._affichee(md)
+        if ident is not None:
+            if succes:
+                self._en_echec.discard(ident)
+                if not sous_les_yeux:
+                    self._a_voir.add(ident)
+            elif not sous_les_yeux:
+                self._en_echec.add(ident)
+        if not succes:
+            # Pas de flash sur un échec : la pastille rouge (persistante) le dit mieux
+            # qu'un gris de 3 s qu'on rate si l'on ne regarde pas la barre.
+            self._emettre()
+            return
+        self._flash = EtatVisuel.TERMINE
         self._emettre()
         # `self` en contexte : le timer meurt avec l'arbitre (piège QTimer en tests).
         QTimer.singleShot(self._delai_flash_ms, self, self._fin_flash)
+
+    def _affichee(self, md) -> bool:
+        if self._est_affichee is None:
+            return False
+        try:
+            return bool(self._est_affichee(Path(str(md))))
+        except Exception:      # un défaut d'UI ne doit pas faire perdre la pastille
+            return False
 
     def _fin_flash(self) -> None:
         self._flash = None
@@ -106,6 +176,10 @@ class ArbitreEtatVisuel(QObject):
             return self._flash
         if self._jobs:
             return EtatVisuel.TRANSCRIPTION
+        if self._en_echec:
+            return EtatVisuel.ERREUR
+        if self._a_voir:
+            return EtatVisuel.RESULTAT_A_VOIR
         return EtatVisuel.REPOS
 
     def _emettre(self) -> None:
@@ -113,3 +187,14 @@ class ArbitreEtatVisuel(QObject):
         if etat != self._dernier_emis:
             self._dernier_emis = etat
             self.etat_change.emit(etat)
+
+
+def _identite(md) -> str | None:
+    """Identité horodatée d'une réunion, ou None pour un chemin vide/sentinelle
+    (`Path()` de la ligne « en cours », docs/43)."""
+    if md is None:
+        return None
+    chemin = Path(str(md))
+    if not chemin.parent.name:
+        return None
+    return identite_reunion(chemin)
