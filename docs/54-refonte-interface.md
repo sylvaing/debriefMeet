@@ -1406,3 +1406,54 @@ statut « Connexion réussie » du rendu posé par le script (pas de vrai test r
 **Non vérifié** : affichage natif macOS / Windows / Fusion (rendus offscreen seulement),
 assistants réellement ouverts depuis les liens (doublés en test), relance réelle après
 « Redémarrer maintenant » (drapeau testé, `relancer()` inchangé).
+
+### Corrections après revue (2026-11-28)
+
+Deux revues indépendantes des 9 chantiers fusionnés (HEAD `0a322fd`), puis une revue des
+Préférences. Chaque défaut a d'abord été reproduit par un test d'**effet** qui échouait,
+puis corrigé ; chaque test a été revérifié par **régression simulée** (correctif retiré,
+test rouge). Tests regroupés dans `tests/test_corrections_revue.py` (+ 1 test dans
+`test_maj_ui.py`, 3 tests adaptés : `test_enregistrement.py` pour le titre unique,
+`test_preferences_view.py` ×2 pour le journal). Rendus : `scripts/rendu_refonte.py
+--chantier revue` (6 PNG, `.maquette-refonte/rendus/revue/`) + chantier 4 rejoué.
+
+**Tests** : 2124 passed avant (baseline mesurée sur `0a322fd`) → **2174 passed**, 0 échec
+(`pytest -m "not integration"`, environnement complet).
+
+| # | Point | Sort |
+|---|---|---|
+| 1 | Sélection multiple « Supprimer l'audio » vidait les « Audio seul » et les réunions en job | **Corrigé** — `ReunionView._audio_supprimable` (transcription réelle, audio présent, pas de job sur la réunion) ; bouton grisé + infobulle si aucune éligible ; la confirmation dit combien sont ignorées. Appliqué aussi au chemin unitaire (sans effet visible : le menu ne le propose déjà que dans ces cas). |
+| 2 | Rappel d'enregistrement annonçait « Générer le CR » en distant | **Corrigé** — `_action_apres_arret` construit le `ContexteActions` de l'état d'arrêt (Audio seul, ou Transcrit si transcription en direct locale) et prend le libellé de `barre_actions(...).principale`. Plus de règle parallèle. |
+| 3 | ⌘T sans clé Mistral ne faisait rien | **Corrigé** — ouvre l'assistant Mistral (comme « Retranscrire » du menu). Décision : l'assistant terminé ne relance pas la transcription d'office. |
+| 4 | « Régénérer… » cliquable pendant un job | **Corrigé** — grisé, infobulle « Une tâche est déjà en cours », menu non construit. `DetailReunion.job_actif`. |
+| 5 | Flèches des boutons scindés sans nom | **Corrigé** — infobulle + `accessibleName`. Décision : la flèche de « Copier le CR » dit « Choisir le format de copie » (c'est un format, comme pour la transcription) ; « Choisir une variante » reste pour « Générer le CR ». |
+| 6 | `_ZoneCliquable` inaccessible au clavier | **Corrigé** — devient un `QPushButton` plat (taille tirée de son layout, Entrée ajoutée à Espace, contour `C.ACCENT` au focus, nom accessible sur « Associer… »). |
+| 7 | Titre d'un enregistrement non associé : « Réunion en cours » (liste) vs « Réunion du … » (panneau) | **Décision** : « Réunion du <date> » partout (`titre_par_defaut(debut)`, le plus informatif — et déjà celui du menu du tray). « Réunion en cours » ne reste que dans l'instant où le dossier n'existe pas encore. |
+| 8 | Texte vide de l'onglet CR promettait une flèche | **Corrigé** — la phrase sur la flèche n'apparaît que si le bouton « Générer le CR » a bien des variantes (≥ 2 prompts, clé présente, pas de job). |
+| 9 | `bluemind_etape_2.svg` : texte de l'encart jaune qui débordait | **Corrigé** — « Copiez la clé avant de fermer » (rendu regardé) ; test qui mesure le texte contre l'encart. |
+| 10 | Notifications : « Historique », « Diarization échouée » ; « CR prêt » / « Transcription terminée » absentes | **Corrigé** — `IconeTray.notifier_fin_reunion` : CR Mistral, transcription distante et locale, locuteurs ; jamais si la fenêtre montre la réunion (`montre_reunion`), jamais pendant un enregistrement, réglage Notifications respecté (les fins de job locales ne l'étaient pas) ; clic = ouvre la réunion (re-résolue par préfixe). « Identification des locuteurs échouée ». Décision : « Locuteurs identifiés » et les échecs locaux restent notifiés (déjà le cas avant), même règle. |
+| 11 | « À la fermeture » + « Redémarrer maintenant » (mode) : relance perdue | **Corrigé** — `passer_la_main_apres_exec` lance l'installeur **avec** relance (`appliquer(relancer=True)`), un seul lanceur. |
+| 12 | Pastilles orphelines d'une réunion supprimée | **Corrigé** — `ReunionView.reunions_listees` (identités présentes, à chaque `recharger()`) → `ArbitreEtatVisuel.reconcilier` (câblé dans `__main__`). Couvre aussi une suppression hors de l'app. |
+| 13 | Filtre « Sans CR » : la réunion regardée disparaissait à l'arrivée de son CR | **Décision** : repasser sur « Toutes » (même règle que `selectionner_reunion`) plutôt que de garder une ligne hors filtre visible — plus simple, et l'utilisateur voit pourquoi elle reste. |
+| 14 | Pastille restante alors que la réunion est affichée | **Corrigé** — `FenetrePrincipale` émet `reunion_ouverte(reunion_affichee())` à la réactivation de la fenêtre (`changeEvent`) et au retour sur la page Réunions. |
+| 15 | Premier lancement : vérification tardive réécrivant le mode local | **Corrigé** — `_commencer_apres_verif` annulé dans `choisir_local`/`reject`, résultat ignoré une fois la carte fermée, lien local inactif pendant le test. **Décision** : sortie hors ligne visible = lien « Configurer plus tard » (à droite du lien local), qui fait exactement ce que fait Échap (en ligne, sans clé). |
+| 16 | Assistants BlueMind / Mistral fermés par Échap pendant le test | **Corrigé** — `CorpsAssistant.abandonner()` appelé par `FenetreAssistant.done()` (refus) et par le « Retour » de la carte de bienvenue ; `_sur_succes`/`_sur_echec` ne font plus rien ensuite. Décision : on laisse fermer (pas de blocage de `reject`), le résultat est simplement ignoré. |
+| 17 | « Redémarrer maintenant » (Préférences) pendant un enregistrement | **Corrigé** — garde partagée `ui/sortie.confirmer_sortie` (dialogue du chantier 3), utilisée par « Quitter » du tray et par le bandeau des Préférences (`garde_sortie`). **Non fait : ⌘Q macOS** — l'app est `LSUIElement` (pas de barre de menus), mais le raccourci du menu application créé par Qt reste actif quand la fenêtre a le focus ; il passe par `applicationShouldTerminate` → `QEvent::Quit`, hors de notre code. L'intercepter demande un filtre sur `QEvent.Quit` au niveau de l'application, qui verrait aussi nos propres `quit()`, la fermeture de session et l'arrêt du système (annuler une déconnexion pendant une réunion) : jugé trop fragile. Conséquence : ⌘Q quitte sans question ; la réunion est arrêtée par `aboutToQuit` → `OrchestrateurReunion.terminer` (non revérifié ici). |
+| 18 | Journal éteint par défaut sur macOS → diagnostic sans journal | **Corrigé** — garanti au point d'usage : `__main__.options_logs` (`actifs=True`), et la case ne pilote plus que `logs_debug`. `logs_actifs` n'est plus lu ni écrit (la clé reste en config). Remplace la décision du chantier 4. |
+| 19 | Molette qui change combos/spinbox en défilant | **Corrigé** — `GardeMolette` (molette ignorée sans focus, propagée à la zone de défilement) + `StrongFocus` sur tous les combos/spinbox des sections. |
+| 20 | Aide du raccourci tronquée | **Corrigé** — sous le champ (aligné sur la colonne des contrôles), sans largeur minimale. Rendu regardé. |
+| 21 | Raccourci affiché sous Linux | **Corrigé** — champ inactif + « Non disponible sous Linux : démarrez une réunion depuis la fenêtre ou l'icône de la barre. » (`raccourcis_globaux_disponibles()`, sur `sys.platform`). Décision : ligne gardée (grisée) plutôt que masquée, pour dire pourquoi. |
+| 22 | « Tester » cliquable pendant un test | **Corrigé** — BlueMind et Mistral : inactif jusqu'au verdict, second clic ignoré. |
+| 23 | Docstring périmée / placeholder `…/api` | **Corrigé**. |
+| 24 | « Quelles réunions » actives sans rappel | **Corrigé** — grisées avec le délai. |
+| 25 | Sauvegardes différées perdues au Quitter | **Corrigé** — `PreferencesView.ecrire_en_attente` sur `aboutToQuit`. |
+| 26 | « Vider » le journal sans confirmation | **Corrigé** — `confirmer()` (« Vider le journal ? »). |
+| — | Fuite possible du `QThread` de test de connexion à la fermeture | **Non fait** (non prioritaire) : un test BlueMind/Mistral en vol au Quitter n'est pas attendu ; `proteger_thread` limite le risque, rien de mesuré. |
+
+**Non touché** : le pré-cochage des participants (docs/50), à arbitrer par Sylvain.
+
+**Non vérifié** : notifications système réelles (seul `showMessage` est espionné) ; focus
+clavier natif macOS (Tab n'atteint les boutons que si « accès complet au clavier » est
+actif) ; ⌘Q (cf. point 17). Piège de test noté : un corps d'assistant retiré par
+`deleteLater` puis détruit dans la boucle imbriquée d'un test suivant fait un segfault —
+le test vide les suppressions différées lui-même.
