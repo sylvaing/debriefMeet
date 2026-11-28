@@ -238,3 +238,107 @@ def test_encart_bluemind_etape_2_ne_deborde_pas(qapp):
         police.setPixelSize(round(float(t.get("font-size"))))
         largeur = QFontMetricsF(police).horizontalAdvance(t.text) * 1.1
         assert float(t.get("x")) + largeur <= droite, t.text
+
+
+# ── 10. Notifications de fin de traitement (docs/54 §4.14) ───────────────────────
+
+class _FenetreNotif:
+    def __init__(self):
+        self.montree = None              # identité de la réunion affichée
+        self.selectionnees = []
+        self.affichages = 0
+
+    def montre_reunion(self, md):
+        from debrief_meet.core.fichiers import identite_reunion
+        return self.montree is not None and identite_reunion(md) == self.montree
+
+    def selectionner_reunion(self, md):
+        self.selectionnees.append(md)
+
+    def show(self):
+        self.affichages += 1
+
+    def raise_(self):
+        pass
+
+    def activateWindow(self):
+        pass
+
+
+def _tray_notif(tmp_path, machine, monkeypatch, notifications=True):
+    from debrief_meet.core.config import Config
+    from debrief_meet.ui import tray as mod
+    cfg = Config(chemin=tmp_path / "c.json")
+    cfg.set("notifications", notifications)
+    fen = _FenetreNotif()
+    diar = FauxGestionnaire()
+    gcr = FauxGestionnaireCRMistral()
+    tray = mod.IconeTray(machine, cfg, fenetre_principale=fen, gestionnaire=diar,
+                         gestionnaire_cr_mistral=gcr)
+    recus = []
+    monkeypatch.setattr(tray, "showMessage", lambda *a, **k: recus.append(a))
+    return tray, fen, diar, gcr, recus
+
+
+def _md(tmp_path, nom="2026-01-01_10-00-00_point-projet"):
+    from debrief_meet.core.fichiers import definir_titre
+    md = _reunion_avec_audio(tmp_path, nom=nom)
+    definir_titre(md, "Point projet")
+    return md
+
+
+def test_notification_cr_pret_et_clic_ouvre_la_reunion(qapp, machine, tmp_path, monkeypatch):
+    tray, fen, _, gcr, recus = _tray_notif(tmp_path, machine, monkeypatch)
+    md = _md(tmp_path)
+    gcr.termine.emit(md, chemin_cr_mistral(md))
+    assert recus[-1][0] == "Compte-rendu prêt"
+    assert "« Point projet »" in recus[-1][1] and "Historique" not in recus[-1][1]
+    tray.messageClicked.emit()
+    assert fen.selectionnees == [md] and fen.affichages == 1
+
+
+def test_notification_transcription_terminee(qapp, machine, tmp_path, monkeypatch):
+    tray, _, diar, gcr, recus = _tray_notif(tmp_path, machine, monkeypatch)
+    md = _md(tmp_path)
+    gcr.transcription_terminee.emit(md, md)
+    assert recus[-1][0] == "Transcription terminée"
+    diar._job, diar._type_job = md, "transcription"
+    diar.demarre.emit(md)
+    diar._job = None
+    diar.termine.emit(md, md)
+    assert recus[-1][0] == "Transcription terminée"
+
+
+def test_notification_echec_locuteurs_vocabulaire_actuel(qapp, machine, tmp_path, monkeypatch):
+    _, _, diar, _, recus = _tray_notif(tmp_path, machine, monkeypatch)
+    md = _md(tmp_path)
+    diar._job, diar._type_job = md, "diarization"
+    diar.demarre.emit(md)
+    diar._job = None
+    diar.echoue.emit(md, "boom")
+    assert recus[-1][0] == "Identification des locuteurs échouée"
+    assert "Diarization" not in recus[-1][0]
+
+
+def test_pas_de_notification_si_la_reunion_est_affichee(qapp, machine, tmp_path, monkeypatch):
+    from debrief_meet.core.fichiers import identite_reunion
+    _, fen, _, gcr, recus = _tray_notif(tmp_path, machine, monkeypatch)
+    md = _md(tmp_path)
+    fen.montree = identite_reunion(md)
+    gcr.termine.emit(md, chemin_cr_mistral(md))
+    assert recus == []
+
+
+def test_pas_de_notification_pendant_un_enregistrement(qapp, machine, tmp_path, monkeypatch):
+    _, _, _, gcr, recus = _tray_notif(tmp_path, machine, monkeypatch)
+    machine.toggle_reunion()
+    gcr.termine.emit(_md(tmp_path), None)
+    assert recus == []
+
+
+def test_pas_de_notification_si_reglage_coupe(qapp, machine, tmp_path, monkeypatch):
+    _, _, diar, gcr, recus = _tray_notif(tmp_path, machine, monkeypatch, notifications=False)
+    md = _md(tmp_path)
+    gcr.termine.emit(md, None)
+    diar.echoue.emit(md, "boom")
+    assert recus == []

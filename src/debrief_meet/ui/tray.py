@@ -46,6 +46,25 @@ LIBELLE_QUITTER = "Quitter"
 CLE_RACCOURCI = "raccourci_reunion"
 
 
+TITRE_CR_PRET = "Compte-rendu prêt"
+TITRE_TRANSCRIPTION_TERMINEE = "Transcription terminée"
+TITRE_LOCUTEURS_IDENTIFIES = "Locuteurs identifiés"
+TITRE_TRANSCRIPTION_ECHOUEE = "Transcription échouée"
+TITRE_LOCUTEURS_ECHOUEE = "Identification des locuteurs échouée"
+
+
+def _titre_reunion(md) -> str:
+    """Titre affiché de la réunion (comme la liste) — jamais le nom de dossier brut."""
+    from debrief_meet.core.fichiers import (
+        date_heure_reunion, resoudre_chemin_reunion, titre_reunion)
+    md = resoudre_chemin_reunion(md)
+    titre = titre_reunion(md)
+    if titre:
+        return titre
+    debut = date_heure_reunion(md)
+    return titre_par_defaut(debut) if debut is not None else md.parent.name
+
+
 def libelle_maj(version: str) -> str:
     return f"Installer la mise à jour {version}…"
 
@@ -167,12 +186,16 @@ class IconeTray(QSystemTrayIcon):
         gestionnaire: GestionnaireDiarization | None = None,
         orch_reunion: object | None = None,
         parent: QWidget | None = None,
+        gestionnaire_cr_mistral: object | None = None,
     ) -> None:
         super().__init__(parent)
         self._machine = machine
         self._config = config
         self._fenetre_principale = fenetre_principale
         self._gestionnaire = gestionnaire
+        # Type du job local en cours (« transcription » / « diarization »), noté à son
+        # démarrage : le gestionnaire le remet à None AVANT d'émettre sa fin.
+        self._type_job_local: str | None = None
         self._orch_reunion = orch_reunion
 
         self._etat_visuel = EtatVisuel.REPOS
@@ -203,10 +226,17 @@ class IconeTray(QSystemTrayIcon):
         self.activated.connect(self._on_activation)
         self.messageClicked.connect(self._on_notification_cliquee)
 
-        # Notification macOS de fin de diarization + clic → ouvre l'Historique (doc 09 §5).
+        # Fins de traitement a posteriori (docs/54 §4.14) : notification système quand
+        # la réunion n'est pas sous les yeux, clic = ouvrir la réunion.
         if gestionnaire is not None:
-            gestionnaire.termine.connect(self._on_diar_termine)
-            gestionnaire.echoue.connect(self._on_diar_echoue)
+            gestionnaire.demarre.connect(self._noter_job_local)
+            gestionnaire.termine.connect(self._on_job_local_termine)
+            gestionnaire.echoue.connect(self._on_job_local_echoue)
+        if gestionnaire_cr_mistral is not None:
+            gestionnaire_cr_mistral.termine.connect(
+                lambda md, _s: self.notifier_fin_reunion(md, TITRE_CR_PRET))
+            gestionnaire_cr_mistral.transcription_terminee.connect(
+                lambda md, _s: self.notifier_fin_reunion(md, TITRE_TRANSCRIPTION_TERMINEE))
 
         self.setToolTip("debriefMeet")
 
@@ -456,23 +486,42 @@ class IconeTray(QSystemTrayIcon):
         self._action_demarrer.setShortcut(sequence)
         self._action_arreter.setShortcut(sequence)
 
-    # ── Notifications de diarization ────────────────────────────────────────────
+    # ── Fins de traitement (docs/54 §4.14) ──────────────────────────────────────
 
-    def _on_diar_termine(self, md: object, _sortie: object) -> None:
-        nom = getattr(getattr(md, "parent", None), "name", None) or str(md)
-        self._derniere_notif = None
-        self.showMessage(
-            "Locuteurs générés",
-            f"« {nom} » — cliquez pour ouvrir l'Historique.",
-            icone_wavemark_pour_etat(EtatVisuel.TERMINE), 8000)
+    def _noter_job_local(self, _md: object) -> None:
+        if self._gestionnaire is not None:
+            self._type_job_local = self._gestionnaire.type_job_en_cours()
 
-    def _on_diar_echoue(self, md: object, _message: str) -> None:
-        nom = getattr(getattr(md, "parent", None), "name", None) or str(md)
-        self._derniere_notif = None
+    def _on_job_local_termine(self, md: object, _sortie: object) -> None:
+        titre = (TITRE_TRANSCRIPTION_TERMINEE if self._type_job_local == "transcription"
+                 else TITRE_LOCUTEURS_IDENTIFIES)
+        self._type_job_local = None
+        self.notifier_fin_reunion(md, titre)
+
+    def _on_job_local_echoue(self, md: object, _message: str) -> None:
+        titre = (TITRE_TRANSCRIPTION_ECHOUEE if self._type_job_local == "transcription"
+                 else TITRE_LOCUTEURS_ECHOUEE)
+        self._type_job_local = None
+        self.notifier_fin_reunion(md, titre, echec=True)
+
+    def notifier_fin_reunion(self, md: object, titre: str, echec: bool = False) -> None:
+        """Notification système d'un traitement fini sur la réunion `md` — même règle
+        que la pastille de l'icône : rien si la fenêtre MONTRE déjà cette réunion
+        (`FenetrePrincipale.montre_reunion`), jamais pendant un enregistrement, et
+        seulement si le réglage Notifications est actif. Le clic ouvre la réunion."""
+        if md is None or not self._config.get("notifications"):
+            return
+        if self._machine.est_actif:
+            return
+        from pathlib import Path
+        chemin = Path(str(md))
+        montre = getattr(self._fenetre_principale, "montre_reunion", None)
+        if montre is not None and montre(chemin):
+            return
+        self._derniere_notif = ("ouvrir", chemin, time.time() + 3600)
         self.showMessage(
-            "Diarization échouée",
-            f"La génération des locuteurs de « {nom} » a échoué.",
-            icone_wavemark_pour_etat(EtatVisuel.ERREUR), 8000)
+            titre, f"« {_titre_reunion(chemin)} » — cliquez pour ouvrir la réunion.",
+            icone_wavemark_pour_etat(EtatVisuel.ERREUR if echec else EtatVisuel.TERMINE), 8000)
 
     # ── Notifications micro (robustesse hot-plug, docs/25) ──────────────────────
 
@@ -556,6 +605,12 @@ class IconeTray(QSystemTrayIcon):
                 self._demarrer_reunion_pre_associee(payload)
                 return
             if type_notif == "maj":
+                self._afficher_fenetre_principale()
+                return
+            if type_notif == "ouvrir":
+                from debrief_meet.core.fichiers import resoudre_chemin_reunion
+                # Le dossier a pu être renommé depuis (association, titre) : préfixe.
+                self._fenetre_principale.selectionner_reunion(resoudre_chemin_reunion(payload))
                 self._afficher_fenetre_principale()
                 return
         # Toute autre notification (ou une notif « reunion » expirée) : comportement
