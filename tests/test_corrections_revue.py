@@ -212,3 +212,29 @@ def test_texte_vide_cr_sans_cle_ne_promet_pas_de_fleche(qapp, machine, tmp_path)
                       gestionnaire_cr_mistral=FauxGestionnaireCRMistral(dispo=False))
     _selectionner_md(vue, md)
     assert "flèche" not in _texte_vide_cr(vue)
+
+
+# ── 9. Illustration BlueMind 2 : le texte de l'encart tient dans l'encart ────────
+
+def test_encart_bluemind_etape_2_ne_deborde_pas(qapp):
+    """Mesure le texte de l'encart jaune avec la police de rendu, marge de 10 %
+    (le moteur SVG de Qt et QFontMetrics ne tombent pas au pixel près)."""
+    import xml.etree.ElementTree as ET
+    from pathlib import Path
+
+    from PySide6.QtGui import QFont, QFontMetricsF
+
+    import debrief_meet.ui as ui
+    svg = Path(ui.__file__).parent / "assets" / "bluemind_etape_2.svg"
+    ns = {"s": "http://www.w3.org/2000/svg"}
+    racine = ET.parse(svg).getroot()
+    encart = next(r for r in racine.findall("s:rect", ns) if r.get("fill") == "#FFF6E5")
+    droite = float(encart.get("x")) + float(encart.get("width"))
+    haut, bas = float(encart.get("y")), float(encart.get("y")) + float(encart.get("height"))
+    textes = [t for t in racine.findall("s:text", ns) if haut <= float(t.get("y")) <= bas]
+    assert textes
+    for t in textes:
+        police = QFont("Helvetica Neue")
+        police.setPixelSize(round(float(t.get("font-size"))))
+        largeur = QFontMetricsF(police).horizontalAdvance(t.text) * 1.1
+        assert float(t.get("x")) + largeur <= droite, t.text

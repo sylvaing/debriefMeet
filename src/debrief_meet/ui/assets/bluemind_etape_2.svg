@@ -25,5 +25,5 @@
   <circle cx="128" cy="157" r="7" fill="none" stroke="#B7791F" stroke-width="1.6"/>
   <rect x="127.1" y="152.6" width="1.8" height="5.2" rx="0.9" fill="#B7791F"/>
   <circle cx="128" cy="160.8" r="1" fill="#B7791F"/>
-  <text x="142" y="161" font-size="10.5" fill="#8A6D1F">Copiez la clé : elle permet de lire l'agenda</text>
+  <text x="142" y="161" font-size="10.5" fill="#8A6D1F">Copiez la clé avant de fermer</text>
 </svg>
