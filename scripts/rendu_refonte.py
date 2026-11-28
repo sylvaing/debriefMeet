@@ -91,12 +91,12 @@ def _rendre_chantier_1(sortie: Path, racine: Path) -> list[Path]:
         _rendre_menu(tray._menu, chemin)
         rendus.append(chemin)
 
-        # Préférences : les 3 sections qui portaient la Dictée/le Journal (note du
-        # mode local, dossier Journal, raccourcis Dictée/Journal).
+        # Préférences : les sections qui portaient la Dictée/le Journal (note du mode
+        # local, dossier Journal, raccourcis Dictée/Journal) — « Dossiers » et
+        # « Raccourcis » vivent dans « Général » depuis le chantier 4.
         fenetre.afficher_preferences()
-        nav = fenetre._preferences_view._nav
-        for titre in ("Transcription", "Dossiers", "Raccourcis"):
-            nav.setCurrentRow(next(i for i in range(nav.count()) if nav.item(i).text() == titre))
+        for titre in ("Transcription", "Général"):
+            fenetre._preferences_view.afficher_section(titre)
             chemin = sortie / f"preferences_{titre.lower()}_{mode}.png"
             fenetre.grab().save(str(chemin))
             rendus.append(chemin)
@@ -328,9 +328,75 @@ def _rendre_chantier_2(sortie: Path, racine: Path) -> list[Path]:
     return rendus
 
 
+# ── Chantier 4 : Préférences en 5 sections ──────────────────────────────────────
+
+def _rendre_chantier_4(sortie: Path, racine: Path) -> list[Path]:
+    """Les 5 sections (docs/54 §4.11) dans la fenêtre principale à 1280×800, en mode
+    distant puis local (mode figé = mode de la config), + le bandeau « redémarrage »
+    (radio basculée sans redémarrer) et les blocs repliés dépliés. Chaque écran est
+    aussi rendu en 1280×1500 (`_long`) pour voir le bas des sections qui défilent."""
+    from debrief_meet.core import mode_transcription
+    from debrief_meet.core.modes import MachineEtats
+    from debrief_meet.ui.fenetre_principale import FenetrePrincipale
+
+    rendus: list[Path] = []
+    app = QApplication.instance()
+
+    def capture(fen, nom, long=False):
+        app.processEvents()
+        chemin = sortie / f"{nom}.png"
+        fen.grab().save(str(chemin))
+        rendus.append(chemin)
+        if long:
+            fen.resize(1280, 1500)
+            app.processEvents()
+            chemin = sortie / f"{nom}_long.png"
+            fen.grab().save(str(chemin))
+            rendus.append(chemin)
+            fen.resize(1280, 800)
+
+    for mode in (mode_transcription.DISTANT, mode_transcription.LOCAL):
+        cfg = _config_demo(racine / mode, mode)
+        (racine / mode / "reunions").mkdir(parents=True, exist_ok=True)
+        cfg.set("dossier_reunions", "~/Documents/debriefMeet")
+        cfg.set("mistral_cle_api", "cle-de-demonstration")
+        # Lexique et modèles de la maquette (aucune donnée réelle).
+        cfg.set("lexique_corrections", [{"entendu": "blue mind, bloomind", "ecrire": "BlueMind"}])
+        mode_transcription.initialiser(cfg)
+        fen = FenetrePrincipale(MachineEtats(), cfg)
+        fen.resize(1280, 800)
+        # Montrée (offscreen) : sans show(), les labels à retour à la ligne du bandeau
+        # et le bloc local fraîchement révélé gardent une hauteur périmée au grab().
+        fen.show()
+        fen.afficher_preferences()
+        vue = fen._preferences_view
+        vue._compte_mistral._afficher_statut("Connexion réussie", "#157A52", succes=True)
+        for i, (titre, _sous, _f) in enumerate(vue._sections(), start=1):
+            vue.afficher_section(titre)
+            capture(fen, f"{mode}_{i}_{titre.lower()}", long=True)
+
+        vue.afficher_section("Transcription")
+        vue._compte_mistral._avance.deplier()
+        capture(fen, f"{mode}_2b_transcription_avance", long=True)
+        vue._compte_mistral._avance.deplier(False)
+        vue.afficher_section("BlueMind")
+        vue._avance_bm.deplier()
+        vue._quelles_reunions.deplier()
+        capture(fen, f"{mode}_4b_bluemind_avance")
+
+        # Bandeau : l'utilisateur choisit l'autre mode, sans redémarrer.
+        vue.afficher_section("Transcription")
+        autre = vue._radio_distant if mode == mode_transcription.LOCAL else vue._radio_local
+        autre.setChecked(True)
+        capture(fen, f"{mode}_2c_bandeau_redemarrage", long=True)
+        fen._recording_controller._timer.stop()
+    return rendus
+
+
 CHANTIERS = {
     "1": _rendre_chantier_1,
     "2": _rendre_chantier_2,
+    "4": _rendre_chantier_4,
 }
 
 

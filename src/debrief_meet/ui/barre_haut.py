@@ -213,6 +213,12 @@ class BarreHaut(QWidget):
         titre = QLabel("Préférences", page)
         titre.setStyleSheet(f"font-size: 16px; font-weight: 700; color: {C.INK900};")
         lay.addWidget(titre, 1)
+        # Chaque champ des Préférences persiste dès qu'on le modifie (pas de bouton
+        # Appliquer) : la barre le dit, à la place de l'ancienne barre du bas.
+        self.label_autosave = QLabel("Enregistré automatiquement", page)
+        self.label_autosave.setObjectName("autosaveLabel")
+        self.label_autosave.setStyleSheet(f"font-size: 12px; color: {C.INK600};")
+        lay.addWidget(self.label_autosave)
         return page
 
     # ── API ──

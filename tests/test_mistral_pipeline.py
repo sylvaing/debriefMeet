@@ -279,7 +279,7 @@ def test_message_du_garde_fou_designe_le_reglage_reel(tmp_path, config_tmp):
     _piste(tmp_path, "moi")
     _configurer(config_tmp, mistral_duree_max_min=0)
 
-    with pytest.raises(ErreurMistral, match="IA en ligne"):
+    with pytest.raises(ErreurMistral, match="Préférences › Transcription"):
         pipeline.generer_cr_reunion(md, config_tmp)
 
 

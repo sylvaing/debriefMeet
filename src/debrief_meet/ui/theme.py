@@ -47,6 +47,9 @@ class C:  # ----- Couleurs (hex) -----
     # TEXTE de 12 px sur leur fond pâle demande une encre plus sombre (contraste AA).
     SUCCESS_INK = "#157A52"           # texte « CR disponible » sur SUCCESS_BG
     JOB_INK = "#8A4A00"; JOB_BG = "#FFF4E5"   # « CR en cours », « Transcription… »
+    # Bandeau d'attention ambre (Préférences › Transcription, « redémarrage
+    # nécessaire ») : fond JOB_BG, bouton plein JOB_INK, ces deux-là pour le reste.
+    ATTENTION_BORDER = "#FBD9A8"; ATTENTION_TEXTE = "#5C3300"
     REC_BOUTON = "#D92D20"            # fond du bouton « Arrêter » (texte blanc lisible)
     REC_HALO = "#FFD3CF"              # halo du point rouge de la ligne « En cours »
     DANGER_BORDER = "#FECDCA"         # bouton destructif plein (sélection multiple)
@@ -68,7 +71,7 @@ def color(hex_str: str) -> QColor:
 
 class M:  # ----- Métriques (px) -----
     TITLEBAR_H = 40; TOOLBAR_H = 58; ROW_H = 52
-    PAD_CONTENT = 20; PAD_FORM = 30; PREF_NAV_W = 208
+    PAD_CONTENT = 20; PAD_FORM = 30; PREF_NAV_W = 240
     # Rayons
     R_WINDOW = 12; R_CARD = 9; R_BUTTON = 9; R_TILE = 7; R_PILL = 20; R_CHECK = 5
     # Espacement (× 4) : 4 8 12 16 20 24 28 32

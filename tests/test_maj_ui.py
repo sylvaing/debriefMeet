@@ -157,9 +157,9 @@ def test_preferences_verifier_maintenant_trois_sorties(qapp, tmp_path):
     assert "déjà en cours" in vue._label_maj_statut.text()
 
 
-def test_dix_sections_toujours(qapp, tmp_path):
+def test_cinq_sections_toujours(qapp, tmp_path):
     vue = PreferencesView(_config(tmp_path))
-    assert vue._pages.count() == 10
+    assert vue._pages.count() == 5
 
 
 # ── Clic → procédure (maj_actions) ───────────────────────────────────────────

@@ -1,6 +1,7 @@
-"""Tests de PreferencesView (refonte design, autosave) — porte la couverture
-comportementale clé de tests/test_preferences.py (FenetrePreferences) sur la
-nouvelle vue. L'ancienne fenêtre n'est pas touchée ici (retirée à l'Étape 4).
+"""Tests de PreferencesView — 5 sections (docs/54 §4.11), enregistrement automatique.
+
+Tests d'EFFET : modifier un champ → config relue sur disque ; changer le mode → bandeau
+et redémarrage ; bloc replié → dépliable ; réglage retiré → absent ET clé préservée.
 """
 from __future__ import annotations
 
@@ -26,13 +27,11 @@ def _flush(vue: PreferencesView) -> None:
 
 # ── Sections & navigation ────────────────────────────────────────────────────
 
-def test_dix_sections(qapp, tmp_path):
-    """8 sections historiques + « IA en ligne » (interco Mistral, docs/42 §9.1) +
-    « Lexique » (corrections de transcription, docs/46) ; « Modèle » est devenue
-    « Transcription » (choix du mode, docs/45)."""
+def test_cinq_sections(qapp, tmp_path):
+    """10 → 5 sections (docs/54 §4.11)."""
     vue = PreferencesView(_config(tmp_path))
-    assert vue._pages.count() == 10
-    assert vue._nav.count() == 10
+    assert vue._pages.count() == 5
+    assert vue._nav.count() == 5
 
 
 def test_navigation_change_la_page_active(qapp, tmp_path):
@@ -41,12 +40,19 @@ def test_navigation_change_la_page_active(qapp, tmp_path):
     assert vue._pages.currentIndex() == 3
 
 
-def test_barre_autosave_presente(qapp, tmp_path):
+def test_plus_de_barre_autosave_en_bas(qapp, tmp_path):
+    """« Enregistré automatiquement » est passé dans la barre du haut (maquette)."""
     from PySide6.QtWidgets import QLabel
     vue = PreferencesView(_config(tmp_path))
-    barres = [w for w in vue.findChildren(QLabel) if w.objectName() == "autosaveBar"]
-    assert len(barres) == 1
-    assert "automatiquement" in barres[0].text().lower()
+    assert not [w for w in vue.findChildren(QLabel) if w.objectName() == "autosaveBar"]
+
+
+def test_barre_du_haut_dit_enregistre_automatiquement(qapp):
+    from debrief_meet.ui.barre_haut import BarreHaut
+    barre = BarreHaut()
+    barre.afficher_preferences(True)
+    assert barre.label_autosave.text() == "Enregistré automatiquement"
+    assert barre.label_autosave.isVisibleTo(barre)
 
 
 # ── Autosave : chaque champ persiste sans bouton Appliquer ──────────────────────
@@ -58,15 +64,6 @@ def test_case_notifications_persiste_immediatement(qapp, tmp_path):
     relu = Config(chemin=tmp_path / "config.json")
     relu.charger()
     assert relu.get("notifications") is False
-
-
-def test_spin_intervalle_persiste_immediatement(qapp, tmp_path):
-    cfg = _config(tmp_path)
-    vue = PreferencesView(cfg)
-    vue._spin_intervalle.setValue(99)
-    relu = Config(chemin=tmp_path / "config.json")
-    relu.charger()
-    assert relu.get("intervalle_reunion") == 99
 
 
 def test_case_aec_persiste(qapp, tmp_path):
@@ -128,16 +125,6 @@ def test_plus_de_dossier_journal(qapp, tmp_path):
     assert not any("Dictée" in t for t in libelles)
 
 
-def test_reinitialiser_restaure_les_defauts(qapp, tmp_path):
-    from debrief_meet.core.raccourcis import ACTIONS
-    cfg = _config(tmp_path)
-    vue = PreferencesView(cfg)
-    vue._edits_raccourcis["raccourci_reunion"].setKeySequence(QKeySequence.fromString("Ctrl+Alt+X"))
-    vue._reinitialiser_raccourcis()
-    defauts = {cle: defaut for cle, defaut, _n in ACTIONS}
-    assert cfg.get("raccourci_reunion") == defauts["raccourci_reunion"]
-
-
 def test_appliquer_avertit_si_raccourci_refuse(qapp, tmp_path, monkeypatch):
     cfg = _config(tmp_path)
     appels = []
@@ -155,7 +142,9 @@ def test_onglet_prompts_charge_la_config(qapp, tmp_path):
     cfg.set("prompt_actif", 0)
     vue = PreferencesView(cfg)
     assert vue._liste_prompts.count() == 1
-    assert vue._check_prompt_actif.isChecked() is True
+    from debrief_meet.ui.preferences.comptes_rendus import _PromptDelegate
+    assert vue._liste_prompts.item(0).data(_PromptDelegate.ROLE_ACTIF) is True
+    assert not vue._btn_prompt_defaut.isEnabled()    # déjà le défaut
 
 
 def test_ajouter_prompt_persiste(qapp, tmp_path):
@@ -191,14 +180,56 @@ def test_supprimer_prompt_actif_le_desactive(qapp, tmp_path):
     assert cfg.get("prompt_actif") is None
 
 
-def test_toggle_prompt_actif_persiste(qapp, tmp_path):
+def test_utiliser_par_defaut_persiste(qapp, tmp_path):
     cfg = _config(tmp_path)
-    cfg.set("prompts", [{"titre": "P1", "contenu": ""}])
-    cfg.set("prompt_actif", None)
+    cfg.set("prompts", [{"titre": "P1", "contenu": ""}, {"titre": "P2", "contenu": ""}])
+    cfg.set("prompt_actif", 0)
+    vue = PreferencesView(cfg)
+    vue._liste_prompts.setCurrentRow(1)
+    assert vue._btn_prompt_defaut.isEnabled()
+    vue._btn_prompt_defaut.click()
+    relu = Config(chemin=tmp_path / "config.json")
+    relu.charger()
+    assert relu.get("prompt_actif") == 1
+    assert not vue._btn_prompt_defaut.isEnabled()
+
+
+def test_supprimer_un_prompt_avant_le_defaut_recale_l_index(qapp, tmp_path):
+    """`prompt_actif` est un index : supprimer un modèle placé avant le défaut doit
+    le recaler, sinon « Générer le CR » prendrait le modèle suivant."""
+    cfg = _config(tmp_path)
+    cfg.set("prompts", [{"titre": "P1", "contenu": ""}, {"titre": "P2", "contenu": ""}])
+    cfg.set("prompt_actif", 1)
     vue = PreferencesView(cfg)
     vue._liste_prompts.setCurrentRow(0)
-    vue._check_prompt_actif.setChecked(True)
+    vue._btn_prompt_supprimer.click()
+    assert cfg.get("prompts") == [{"titre": "P2", "contenu": ""}]
     assert cfg.get("prompt_actif") == 0
+
+
+def test_nouveau_modele_par_le_lien(qapp, tmp_path):
+    cfg = _config(tmp_path)
+    cfg.set("prompts", [])
+    vue = PreferencesView(cfg)
+    vue._lien_nouveau_prompt.click()
+    relu = Config(chemin=tmp_path / "config.json")
+    relu.charger()
+    assert relu.get("prompts") == [{"titre": "Nouveau modèle", "contenu": ""}]
+
+
+def test_utiliser_ce_prompt_a_la_copie_retire_et_cle_preservee(qapp, tmp_path):
+    """Sans effet depuis le 2026-08-21 : la case disparaît, `prompt_actif` reste."""
+    from PySide6.QtWidgets import QCheckBox
+    cfg = _config(tmp_path)
+    cfg.set("prompts", [{"titre": "P1", "contenu": ""}, {"titre": "P2", "contenu": ""}])
+    cfg.set("prompt_actif", 1)
+    vue = PreferencesView(cfg)
+    assert not any("copie" in c.text() for c in vue.findChildren(QCheckBox))
+    assert not hasattr(vue, "_check_prompt_actif")
+    vue._check_notifs.setChecked(False)               # une écriture quelconque
+    relu = Config(chemin=tmp_path / "config.json")
+    relu.charger()
+    assert relu.get("prompt_actif") == 1
 
 
 # ── Lexique de corrections (docs/46) ─────────────────────────────────────────
@@ -232,7 +263,7 @@ def test_ajouter_ligne_lexique_persiste(qapp, tmp_path):
     cfg = _config(tmp_path)
     cfg.set("lexique_corrections", [])
     vue = PreferencesView(cfg)
-    vue._lexique_ajouter()
+    vue._lien_lexique_ajouter.click()
     relu = Config(chemin=tmp_path / "config.json")
     relu.charger()
     assert relu.get("lexique_corrections") == [{"entendu": "", "ecrire": ""}]
@@ -281,6 +312,7 @@ def test_toggle_lexique_grise_la_table_et_persiste(qapp, tmp_path):
     assert vue._table_lexique.isEnabled()
     vue._check_lexique.setChecked(False)
     assert not vue._table_lexique.isEnabled()         # grisée, pas masquée (docs/46 §6)
+    assert not vue._lien_lexique_ajouter.isEnabled()
     relu = Config(chemin=tmp_path / "config.json")
     relu.charger()
     assert relu.get("lexique_actif") is False
@@ -309,13 +341,46 @@ def test_changer_modele_avec_moteur_declenche_le_dialogue(qapp, tmp_path, qtbot)
 
 # ── Journalisation ───────────────────────────────────────────────────────────
 
-def test_case_debug_persiste(qapp, tmp_path):
+def test_journal_detaille_active_le_journal_et_le_debug(qapp, tmp_path, monkeypatch):
+    """Une case pour deux clés : cocher active aussi `logs_actifs` (sinon la case ne
+    produirait rien sur macOS, où le journal est éteint par défaut)."""
+    appels = []
+    monkeypatch.setattr("debrief_meet.ui.preferences.diagnostic.configurer_logs",
+                        lambda **k: appels.append(k))
     cfg = _config(tmp_path)
+    cfg.set("logs_actifs", False)
+    cfg.set("logs_debug", False)
     vue = PreferencesView(cfg)
+    assert not vue._check_debug.isChecked()
     vue._check_debug.setChecked(True)
     relu = Config(chemin=tmp_path / "config.json")
     relu.charger()
-    assert relu.get("logs_debug") is True
+    assert relu.get("logs_actifs") is True and relu.get("logs_debug") is True
+    assert appels[-1] == {"actifs": True, "debug": True}
+
+
+def test_decocher_le_journal_detaille_ne_coupe_jamais_le_journal(qapp, tmp_path, monkeypatch):
+    appels = []
+    monkeypatch.setattr("debrief_meet.ui.preferences.diagnostic.configurer_logs",
+                        lambda **k: appels.append(k))
+    cfg = _config(tmp_path)
+    cfg.set("logs_actifs", True)
+    cfg.set("logs_debug", True)
+    vue = PreferencesView(cfg)
+    assert vue._check_debug.isChecked()
+    vue._check_debug.setChecked(False)
+    relu = Config(chemin=tmp_path / "config.json")
+    relu.charger()
+    assert relu.get("logs_actifs") is True and relu.get("logs_debug") is False
+    assert appels[-1] == {"actifs": True, "debug": False}
+
+
+def test_journal_detaille_decoche_si_journal_eteint(qapp, tmp_path):
+    """`logs_debug` vrai mais journal éteint : rien n'est écrit, la case ne ment pas."""
+    cfg = _config(tmp_path)
+    cfg.set("logs_actifs", False)
+    cfg.set("logs_debug", True)
+    assert not PreferencesView(cfg)._check_debug.isChecked()
 
 
 # ── BlueMind (docs/40 §4) ────────────────────────────────────────────────────
@@ -397,10 +462,10 @@ def test_bouton_reset_demande_confirmation(qapp, tmp_path, monkeypatch):
     appels = []
     vue = PreferencesView(cfg, bluemind_reinitialiser_sync=lambda: appels.append(1))
     monkeypatch.setattr(pv_module.dialogues, "confirmer", lambda *a, **k: False)
-    vue._reinitialiser_sync_bluemind()
+    vue._btn_resync_bm.click()
     assert appels == []
     monkeypatch.setattr(pv_module.dialogues, "confirmer", lambda *a, **k: True)
-    vue._reinitialiser_sync_bluemind()
+    vue._btn_resync_bm.click()
     assert appels == [1]
 
 
@@ -441,18 +506,21 @@ def test_tester_connexion_champs_vides_pas_de_reseau(qapp, tmp_path):
     assert "requis" in vue._label_bm_statut.text()
 
 
-# ── Journalisation : export des logs (docs/44) ───────────────────────────────
+# ── Diagnostic ───────────────────────────────────────────────────────────────
 
-def _boutons_logs(vue) -> list[str]:
+def _boutons_diagnostic(vue) -> list[str]:
     from PySide6.QtWidgets import QPushButton
     page = vue._pages.widget(vue._nav.count() - 1).widget()   # dernière section
     return [b.text() for b in page.findChildren(QPushButton)]
 
 
-def test_section_logs_a_les_trois_boutons(qapp, tmp_path):
+def test_section_diagnostic_et_ses_boutons(qapp, tmp_path):
+    """« Exporter les logs (.zip) » est remplacé par « Exporter le diagnostic… »."""
     vue = PreferencesView(_config(tmp_path))
-    assert _boutons_logs(vue) == [
-        "Ouvrir le fichier de log", "Exporter les logs (.zip)…", "Vider le log"]
+    assert vue._nav.item(vue._nav.count() - 1).text() == "Diagnostic"
+    assert _boutons_diagnostic(vue) == [
+        "Exporter le diagnostic…", "Ouvrir le journal", "Vider",
+        "Resynchroniser le calendrier BlueMind"]
 
 
 def test_emplacement_des_logs_resolu_et_pas_code_en_dur(qapp, tmp_path):
@@ -472,7 +540,7 @@ def test_bouton_export_delegue_au_helper_partage(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr("debrief_meet.ui.export_diagnostic.exporter_et_informer",
                         lambda parent: appels.append(parent))
     vue = PreferencesView(_config(tmp_path))
-    vue._btn_exporter_logs.click()
+    vue._btn_exporter_diagnostic.click()
     assert appels == [vue]
 
 
@@ -482,19 +550,28 @@ def _titres_sections(vue) -> list[str]:
     return [vue._nav.item(i).text() for i in range(vue._nav.count())]
 
 
-def test_ordre_des_sections_pense_utilisateur(qapp, tmp_path):
-    """Du plus structurant (mode de transcription) au plus technique (logs)."""
+def test_ordre_et_libelles_des_sections(qapp, tmp_path):
+    """Libellés et sous-titres de la maquette (`Preferences.dc.html`)."""
+    from debrief_meet.ui.preferences.commun import DelegueNavPreferences
     vue = PreferencesView(_config(tmp_path))
     assert _titres_sections(vue) == [
-        "Général", "Transcription", "IA en ligne", "Audio", "BlueMind",
-        "Prompts", "Lexique", "Dossiers", "Raccourcis", "Journalisation"]
+        "Général", "Transcription", "Comptes-rendus", "BlueMind", "Diagnostic"]
+    assert vue._nav.item(1).data(DelegueNavPreferences.ROLE_SOUS_TITRE) == "Mistral, micro"
 
 
-def test_dix_sections_aussi_en_distant(qapp, tmp_path, mode_distant):
-    """La nav ne varie plus avec le mode : « Sur cet ordinateur » doit rester
+def test_cinq_sections_aussi_en_distant(qapp, tmp_path, mode_distant):
+    """La nav ne varie pas avec le mode : « Sur cet ordinateur » doit rester
     découvrable depuis le mode distant."""
     vue = PreferencesView(_config(tmp_path))
-    assert vue._pages.count() == vue._nav.count() == 10
+    assert vue._pages.count() == vue._nav.count() == 5
+
+
+def test_afficher_section_par_titre(qapp, tmp_path):
+    vue = PreferencesView(_config(tmp_path))
+    vue.afficher_section("Diagnostic")
+    assert vue._pages.currentIndex() == 4
+    with pytest.raises(KeyError):
+        vue.afficher_section("Journalisation")
 
 
 def test_sections_derivees_et_index_alignes(qapp, tmp_path):
@@ -506,13 +583,11 @@ def test_sections_derivees_et_index_alignes(qapp, tmp_path):
 
 
 def test_bloc_local_cache_quand_config_distante(qapp, tmp_path):
-    """Le sous-bloc local (modèle, live, rétention, diarization) suit le RADIO
-    (= la config), pas le mode figé du process."""
+    """Le bloc « Sur cet ordinateur » suit le RADIO (= la config), pas le mode figé."""
     vue = PreferencesView(_config(tmp_path))          # défaut : distant
     assert vue._radio_distant.isChecked()
     assert vue._bloc_local.isHidden()
-    assert not vue._note_mode_distant.isHidden()      # « audio toujours conservé »
-    assert vue._check_aec is not None                 # l'AEC reste dans Audio
+    assert vue._check_aec is not None                 # l'AEC reste dans « Audio »
 
 
 def test_bloc_local_visible_quand_config_locale(qapp, tmp_path):
@@ -521,39 +596,62 @@ def test_bloc_local_visible_quand_config_locale(qapp, tmp_path):
     vue = PreferencesView(cfg)
     assert vue._radio_local.isChecked()
     assert not vue._bloc_local.isHidden()
-    assert vue._note_mode_distant.isHidden()
 
 
-def test_changer_de_mode_persiste_et_bascule_le_bloc_a_chaud(qapp, tmp_path, monkeypatch):
-    monkeypatch.setattr(pv_module.dialogues, "confirmer", lambda *a, **k: False)
+def test_radios_du_mode_exclusifs(qapp, tmp_path):
+    """Chaque radio vit dans son propre conteneur : sans groupe explicite, les deux
+    restaient cochés (vu au rendu offscreen)."""
     vue = PreferencesView(_config(tmp_path))
     vue._radio_local.setChecked(True)
+    assert not vue._radio_distant.isChecked()
+    vue._radio_distant.setChecked(True)
+    assert not vue._radio_local.isChecked()
+
+
+def test_pas_de_bandeau_quand_le_choix_egale_le_mode_courant(qapp, tmp_path):
+    cfg = _config(tmp_path)
+    cfg.set("mode_transcription", "local")            # mode figé des tests : local
+    vue = PreferencesView(cfg)
+    assert vue._bandeau_redemarrage.isHidden()
+
+
+def test_changer_de_mode_persiste_et_montre_le_bandeau(qapp, tmp_path, monkeypatch, mode_distant):
+    """Plus de dialogue : le choix s'enregistre, le bandeau propose le redémarrage."""
+    from debrief_meet.core import redemarrage
+    monkeypatch.setattr(redemarrage, "_demande", False)
+    appels = []
+    monkeypatch.setattr(pv_module.dialogues, "confirmer", lambda *a, **k: appels.append(a))
+    vue = PreferencesView(_config(tmp_path))          # config distante, mode distant
+    assert vue._bandeau_redemarrage.isHidden()
+    vue._radio_local.setChecked(True)
     assert not vue._bloc_local.isHidden()
+    assert not vue._bandeau_redemarrage.isHidden()
+    assert appels == []                               # aucun dialogue
+    assert not redemarrage.est_demande()              # rien d'imposé
     relu = Config(chemin=tmp_path / "config.json")
     relu.charger()
     assert relu.get("mode_transcription") == "local"
 
 
-def test_accepter_le_dialogue_demande_le_redemarrage(qapp, tmp_path, monkeypatch):
+def test_revenir_au_mode_courant_masque_le_bandeau(qapp, tmp_path, mode_distant):
+    vue = PreferencesView(_config(tmp_path))
+    vue._radio_local.setChecked(True)
+    vue._radio_distant.setChecked(True)
+    assert vue._bandeau_redemarrage.isHidden()
+    assert vue._config.get("mode_transcription") == "distant"
+
+
+def test_redemarrer_maintenant_demande_la_relance_et_quitte(qapp, tmp_path, monkeypatch, mode_distant):
+    """Le drapeau seul : la relance elle-même a lieu APRÈS `app.exec()` (__main__)."""
     from debrief_meet.core import redemarrage
     monkeypatch.setattr(redemarrage, "_demande", False)
-    monkeypatch.setattr(pv_module.dialogues, "confirmer", lambda *a, **k: True)
     quits = []
     monkeypatch.setattr(type(qapp), "quit", lambda self: quits.append(True))
     vue = PreferencesView(_config(tmp_path))
     vue._radio_local.setChecked(True)
+    vue._bandeau_redemarrage.bouton.click()
     assert redemarrage.est_demande()
     assert quits == [True]
-
-
-def test_refuser_le_dialogue_garde_le_reglage_sans_redemarrer(qapp, tmp_path, monkeypatch):
-    from debrief_meet.core import redemarrage
-    monkeypatch.setattr(redemarrage, "_demande", False)
-    monkeypatch.setattr(pv_module.dialogues, "confirmer", lambda *a, **k: False)
-    vue = PreferencesView(_config(tmp_path))
-    vue._radio_local.setChecked(True)
-    assert not redemarrage.est_demande()
-    assert vue._config.get("mode_transcription") == "local"
 
 
 def test_avertissement_si_distant_sans_cle_mistral(qapp, tmp_path):
@@ -575,8 +673,17 @@ def test_pas_d_avertissement_en_mode_local(qapp, tmp_path):
     assert vue._avertissement_mistral.isHidden()
 
 
+def test_avertissement_disparait_a_la_saisie_de_la_cle(qapp, tmp_path):
+    """La clé est saisie dans « Compte Mistral », sur la même page."""
+    vue = PreferencesView(_config(tmp_path))
+    assert not vue._avertissement_mistral.isHidden()
+    vue._compte_mistral._edit_cle.setText("sk-test")
+    vue._compte_mistral._edit_cle.editingFinished.emit()
+    assert vue._avertissement_mistral.isHidden()
+
+
 def test_avertissement_recalcule_a_la_navigation(qapp, tmp_path):
-    """La clé peut être saisie dans « IA en ligne » sans reconstruire la vue."""
+    """La clé peut changer hors de la vue (assistant ouvert depuis le panneau)."""
     cfg = _config(tmp_path)
     vue = PreferencesView(cfg)
     assert not vue._avertissement_mistral.isHidden()
@@ -586,11 +693,8 @@ def test_avertissement_recalcule_a_la_navigation(qapp, tmp_path):
 
 
 def test_distant_un_seul_editeur_de_raccourci(qapp, tmp_path, mode_distant):
-    """`_reinitialiser_raccourcis` indexait un dict de 3 éditeurs codé en dur →
-    KeyError en mode distant."""
     vue = PreferencesView(_config(tmp_path))
     assert list(vue._edits_raccourcis) == ["raccourci_reunion"]
-    vue._reinitialiser_raccourcis()       # ne doit pas lever
 
 
 # ── Sélecteur de micro : libellés distinguables (docs/44 §8.7) ────────────────
@@ -648,3 +752,142 @@ def test_defaut_indique_le_peripherique_resolu(qapp, tmp_path, monkeypatch, soun
 
     vue = PreferencesView(_config(tmp_path))
     assert "Microphone Array (Realtek)" in vue._combo_micro.itemText(0)
+
+
+# ── Réglages retirés de l'interface (docs/54 §4.11) ──────────────────────────
+
+def test_intervalle_reunion_retire_et_cle_preservee(qapp, tmp_path):
+    from PySide6.QtWidgets import QLabel, QSpinBox
+    cfg = _config(tmp_path)
+    cfg.set("intervalle_reunion", 45)
+    vue = PreferencesView(cfg)
+    assert not hasattr(vue, "_spin_intervalle")
+    assert not any("Intervalle" in l.text() for l in vue.findChildren(QLabel))
+    assert all(s.suffix() != " s" for s in vue.findChildren(QSpinBox))
+    vue._check_notifs.setChecked(False)               # déclenche une sauvegarde
+    relu = Config(chemin=tmp_path / "config.json")
+    relu.charger()
+    assert relu.get("intervalle_reunion") == 45
+
+
+def test_reinitialiser_raccourcis_et_exporter_logs_retires(qapp, tmp_path):
+    from PySide6.QtWidgets import QPushButton
+    vue = PreferencesView(_config(tmp_path))
+    textes = {b.text() for b in vue.findChildren(QPushButton)}
+    assert "Réinitialiser les défauts" not in textes
+    assert not any("Exporter les logs" in t for t in textes)
+    assert not hasattr(vue, "_reinitialiser_raccourcis")
+
+
+def test_logs_actifs_garde_sa_valeur_sans_case_dediee(qapp, tmp_path):
+    from PySide6.QtWidgets import QCheckBox
+    cfg = _config(tmp_path)
+    cfg.set("logs_actifs", True)
+    cfg.set("logs_debug", False)
+    vue = PreferencesView(cfg)
+    assert not any("journalisation" in c.text().lower() for c in vue.findChildren(QCheckBox))
+    vue._check_notifs.setChecked(False)
+    relu = Config(chemin=tmp_path / "config.json")
+    relu.charger()
+    assert relu.get("logs_actifs") is True
+
+
+# ── Général : langue des réunions, raccourci ─────────────────────────────────
+
+def test_langue_des_reunions_ecrit_la_cle_langue(qapp, tmp_path):
+    """Même clé `langue` que les moteurs locaux, la diarization et Voxtral."""
+    cfg = _config(tmp_path)
+    vue = PreferencesView(cfg)
+    vue._combo_langue.setCurrentIndex(vue._combo_langue.findData("fr"))
+    relu = Config(chemin=tmp_path / "config.json")
+    relu.charger()
+    assert relu.get("langue") == "fr"
+
+
+def test_raccourci_effacable_a_la_souris(qapp, tmp_path):
+    """« Vide = désactivé » : le bouton d'effacement du champ doit exister."""
+    vue = PreferencesView(_config(tmp_path))
+    assert vue._edits_raccourcis["raccourci_reunion"].isClearButtonEnabled()
+
+
+# ── Transcription : bloc local ───────────────────────────────────────────────
+
+def test_case_forcer_voxtral_decochee_par_defaut(qapp, tmp_path):
+    cfg = _config(tmp_path)
+    vue = PreferencesView(cfg)
+    assert vue._check_forcer_voxtral.isChecked() is False
+    assert cfg.get("mistral_source_transcription") == "auto"
+
+
+def test_case_forcer_voxtral_bascule_la_source(qapp, tmp_path):
+    cfg = _config(tmp_path)
+    cfg.set("mode_transcription", "local")
+    vue = PreferencesView(cfg)
+    vue._check_forcer_voxtral.setChecked(True)
+    relu = Config(chemin=tmp_path / "config.json")
+    relu.charger()
+    assert relu.get("mistral_source_transcription") == "voxtral"
+    vue._check_forcer_voxtral.setChecked(False)
+    relu.charger()
+    assert relu.get("mistral_source_transcription") == "auto"
+
+
+def test_case_forcer_voxtral_dans_le_bloc_local(qapp, tmp_path):
+    """Sans effet en distant : elle vit dans le bloc « Sur cet ordinateur », caché
+    quand la config est distante."""
+    vue = PreferencesView(_config(tmp_path))
+    assert vue._bloc_local.isAncestorOf(vue._check_forcer_voxtral)
+    assert not vue._check_forcer_voxtral.isVisibleTo(vue)
+
+
+def test_lien_diarization_ouvre_l_assistant(qapp, tmp_path, monkeypatch):
+    import debrief_meet.ui.assistant_diarization as module
+    ouverts = []
+
+    class _Faux:
+        def __init__(self, parent):
+            ouverts.append(parent)
+
+        def exec(self):
+            return 0
+
+    monkeypatch.setattr(module, "AssistantDiarization", _Faux)
+    cfg = _config(tmp_path)
+    cfg.set("mode_transcription", "local")
+    vue = PreferencesView(cfg)
+    vue._lien_diarization.click()
+    assert ouverts == [vue]
+
+
+# ── BlueMind : blocs repliés, point d'entrée de l'assistant ──────────────────
+
+def test_avance_bluemind_replie_puis_depliable(qapp, tmp_path):
+    vue = PreferencesView(_config(tmp_path))
+    assert not vue._check_bm_tls.isVisibleTo(vue._avance_bm)
+    vue._avance_bm.entete.click()
+    assert vue._check_bm_tls.isVisibleTo(vue._avance_bm)
+    vue._check_bm_tls.setChecked(False)
+    relu = Config(chemin=tmp_path / "config.json")
+    relu.charger()
+    assert relu.get("bluemind_verifier_tls") is False
+
+
+def test_quelles_reunions_replie_puis_depliable(qapp, tmp_path):
+    vue = PreferencesView(_config(tmp_path))
+    assert not vue._quelles_reunions.deplie()
+    vue._quelles_reunions.entete.click()
+    assert vue._check_bm_solo.isVisibleTo(vue._quelles_reunions)
+
+
+def test_delai_du_rappel_grise_sans_rappel(qapp, tmp_path):
+    vue = PreferencesView(_config(tmp_path))
+    assert vue._spin_bm_avance.isEnabled()
+    vue._check_bm_notif.setChecked(False)
+    assert not vue._spin_bm_avance.isEnabled()
+
+
+def test_assistant_bluemind_prevu_mais_masque(qapp, tmp_path):
+    """L'assistant BlueMind est le chantier 9 : le lien existe, masqué."""
+    vue = PreferencesView(_config(tmp_path))
+    assert vue._lien_assistant_bm.text() == "M'aider à me connecter"
+    assert vue._lien_assistant_bm.isHidden()

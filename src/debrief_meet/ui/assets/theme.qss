@@ -13,8 +13,9 @@ QPlainTextEdit#promptEditor {
   font-family: "IBM Plex Mono"; font-size: 12.5px; line-height: 1.6; color: #344054;
 }
 
-/* Liste des prompts (Préférences › Prompts, CHANGELOG_v2 §1) : cadre net */
-QListWidget#promptsList { border: 1px solid #E7E9EE; border-radius: 8px; background: #fff; }
+/* Liste des modèles de CR (Préférences › Comptes-rendus) : le cadre est porté par
+   le QFrame englobant (cadrePrompts), la liste elle-même est nue. */
+QListWidget#promptsList { border: none; background: transparent; }
 QListWidget#promptsList::item { border: none; }
 
 /* Champ de recherche (barre d'action de capture) — pas de focus ring (correctif #6) */
@@ -96,10 +97,10 @@ QAbstractItemView QLineEdit {
 }
 
 /* ---------- Sous-nav des préférences ---------- */
-QListWidget#prefNav { background: #FBFBFC; border: none; border-right: 1px solid #EFF1F4; }
-QListWidget#prefNav::item { padding: 8px 11px; border-radius: 8px; margin: 1px 8px;
-  color: #667085; font-size: 13.5px; font-weight: 600; }
-QListWidget#prefNav::item:selected { background: #EEF1FE; color: #2A46B8; }
+QListWidget#prefNav { background: #FBFBFC; border: none; border-right: 1px solid #E7E9EE;
+  padding-top: 16px; outline: none; }
+/* Entrées peintes en entier par DelegueNavPreferences (titre + sous-titre). */
+QListWidget#prefNav::item { border: none; padding: 0; margin: 0; }
 
 /* ---------- Cases à cocher ---------- */
 QCheckBox { font-size: 13.5px; spacing: 10px; }
@@ -140,9 +141,41 @@ QWidget#trayQuitRow { border-radius: 5px; }
 QLabel#trayQuitLabel { font-family: ".AppleSystemUIFont", "Segoe UI", sans-serif;
   font-size: 13px; font-weight: 400; }
 
-/* ---------- Barre auto-save (préférences) ---------- */
-QLabel#autosaveBar { background: #FBFBFC; border-top: 1px solid #E7E9EE;
-  color: #667085; font-size: 12.5px; padding: 10px 20px; }
+/* ---------- Contenu des Préférences (docs/54 §4.11, maquette Preferences.dc.html)
+   Champs blancs à contour #D0D5DD et 36 px de haut, boutons secondaires plus
+   légers que dans le reste de l'app : la page aligne beaucoup de contrôles, la
+   maquette les veut discrets. Portée limitée au contenu (#prefPage). ---------- */
+QWidget#prefPage QLineEdit, QWidget#prefPage QComboBox, QWidget#prefPage QAbstractSpinBox,
+QWidget#prefPage QKeySequenceEdit, QWidget#prefPage QPlainTextEdit {
+  background: #FFFFFF; border: 1px solid #D0D5DD; padding: 6px 12px; font-size: 14px; }
+QWidget#prefPage QLineEdit:focus, QWidget#prefPage QComboBox:focus,
+QWidget#prefPage QAbstractSpinBox:focus, QWidget#prefPage QPlainTextEdit:focus { border-color: #3B5BDB; }
+QWidget#prefPage QPlainTextEdit { padding: 8px 10px; }
+/* L'éditeur de cellule du lexique est aussi un QLineEdit descendant de #prefPage :
+   sans cette règle plus spécifique, il reprendrait le padding des champs et ne
+   tiendrait plus dans la ligne (régression du 2026-08-10). */
+QWidget#prefPage QAbstractItemView QLineEdit {
+  padding: 0 4px; font-size: 13px; border-radius: 5px; min-height: 0;
+  background: #fff; border: 1px solid #3B5BDB; }
+QWidget#prefPage QPushButton#secondary, QWidget#prefPage QPushButton#destructive {
+  padding: 8px 14px; font-weight: 500; font-size: 14px; border-radius: 8px; }
+QWidget#prefPage QPushButton#secondary { border-color: #D0D5DD; color: #1A1D23; }
+QWidget#prefPage QPushButton#destructive { border-color: #FECDCA; }
+QWidget#prefPage QPushButton#primary { background: #3B5BDB; color: #FFFFFF; border: none;
+  padding: 10px 16px; border-radius: 8px; font-size: 14px; }
+QWidget#prefPage QPushButton#primary:hover { background: #2A46B8; }
+QWidget#prefPage QPlainTextEdit#promptEditor { font-size: 12px; }
+QWidget#prefPage QTableWidget#lexiqueTable::item { border-bottom: 1px solid #EFF1F4; padding: 0 8px; }
+QWidget#prefPage QCheckBox, QWidget#prefPage QRadioButton { font-size: 14px; }
+QWidget#prefPage QRadioButton { spacing: 10px; }
+QWidget#prefPage QRadioButton::indicator { width: 18px; height: 18px; border-radius: 10px;
+  border: 1.5px solid #CDD2DA; background: #FFFFFF; }
+QWidget#prefPage QRadioButton::indicator:checked { border: 5px solid #3B5BDB; width: 10px; height: 10px; }
+QWidget#prefPage QTableWidget#lexiqueTable { border: 1px solid #E7E9EE; border-radius: 10px;
+  gridline-color: #EFF1F4; background: #FFFFFF; }
+QWidget#prefPage QTableWidget#lexiqueTable QHeaderView::section { background: #FBFBFC;
+  color: #475467; font-family: "IBM Plex Sans"; font-size: 12px; font-weight: 600; border: none;
+  border-bottom: 1px solid #EFF1F4; padding: 8px 12px; }
 
 /* ---------- Menus du panneau de détail (menu ⋯, flèches, docs/54 §4.3) ----------
    Les items sont des QWidgetAction (cf. menu_panneau.py) — ce QSS ne porte que le
