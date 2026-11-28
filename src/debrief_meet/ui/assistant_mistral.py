@@ -88,6 +88,8 @@ class CorpsAssistantMistral(CorpsAssistant):
 
     @Slot(str)
     def _sur_succes(self, cle: str) -> None:
+        if self.abandonne():
+            return              # assistant fermé pendant le test : rien n'est enregistré
         self._config.set("mistral_cle_api", cle)
         self._config.sauvegarder()
         # `_succes` n'est posé qu'APRÈS la persistance (dans `_test_reussi`) : il
@@ -97,6 +99,8 @@ class CorpsAssistantMistral(CorpsAssistant):
 
     @Slot(str)
     def _sur_echec(self, message: str) -> None:
+        if self.abandonne():
+            return
         self._test_echoue(message)
 
 

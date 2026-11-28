@@ -184,6 +184,9 @@ class CorpsAssistant(QWidget):
         self._etapes = list(etapes)
         self._succes = False
         self._en_test = False
+        # Fermé (Échap, Retour) pendant un test : son verdict tardif ne doit rien
+        # enregistrer — l'utilisateur a renoncé.
+        self._abandonne = False
         self._champs: dict[str, QLineEdit] = {}
         self._statuts: list[QLabel] = []
         self._illustrations: list[QLabel | None] = []
@@ -335,6 +338,14 @@ class CorpsAssistant(QWidget):
     def reussi(self) -> bool:
         return self._succes
 
+    def abandonner(self) -> None:
+        """L'hôte a fermé l'assistant : un test en vol sera ignoré à son retour."""
+        self._abandonne = True
+        self._en_test = False
+
+    def abandonne(self) -> bool:
+        return self._abandonne
+
     # ── Navigation ──────────────────────────────────────────────────────────────
 
     def aller(self, index: int) -> None:
@@ -445,6 +456,13 @@ class FenetreAssistant(CarteFlottante):
         self.corps.addWidget(assistant)
         assistant.termine.connect(lambda ok: self.accept() if ok else self.reject())
         assistant.annule.connect(self.reject)
+
+    def done(self, code: int) -> None:  # noqa: D401 — override Qt
+        # Échap ferme la carte même pendant un test (« Annuler » est grisé, pas la
+        # touche) : le succès tardif enregistrait alors quand même la connexion.
+        if code != self.DialogCode.Accepted:
+            self.assistant.abandonner()
+        super().done(code)
 
     def __getattr__(self, nom: str):
         assistant = self.__dict__.get("assistant")

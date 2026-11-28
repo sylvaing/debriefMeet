@@ -492,3 +492,128 @@ def test_fenetre_inactive_ou_preferences_n_ouvre_rien(qapp, machine, tmp_path, m
     fen.afficher_preferences()
     QApplication.sendEvent(fen, QEvent(QEvent.Type.ActivationChange))   # page Préférences
     assert ouvertes == []
+
+
+# ── 15. Premier lancement : une vérification tardive ne réécrit plus le choix ────
+
+def _relire(tmp_path):
+    from debrief_meet.core.config import Config
+    cfg = Config(chemin=tmp_path / "config.json")
+    cfg.charger()
+    return cfg
+
+
+def test_mode_local_non_ecrase_par_verification_tardive(qapp, tmp_path, monkeypatch):
+    from debrief_meet.core.config import Config
+    from debrief_meet.ui.premier_lancement import PremierLancement
+    dlg = PremierLancement(Config(chemin=tmp_path / "config.json"))
+    monkeypatch.setattr(dlg, "verifier", lambda: None)        # test réseau « en vol »
+    dlg.champ_cle.setText("cle-non-verifiee")
+    dlg.commencer()                                            # attend la vérification
+    dlg.choisir_local()                                        # l'utilisateur change d'avis
+    dlg._sur_cle_ok("cle-non-verifiee")                        # la réponse arrive ensuite
+    relu = _relire(tmp_path)
+    assert relu.get("mode_transcription") == "local"
+    assert not relu.get("mistral_cle_api")
+
+
+def test_echap_pendant_la_verification_ignore_le_succes(qapp, tmp_path, monkeypatch):
+    from debrief_meet.core.config import Config
+    from debrief_meet.ui.premier_lancement import PremierLancement
+    dlg = PremierLancement(Config(chemin=tmp_path / "config.json"))
+    monkeypatch.setattr(dlg, "verifier", lambda: None)
+    dlg.champ_cle.setText("cle")
+    dlg.commencer()
+    dlg.reject()
+    dlg._sur_cle_ok("cle")
+    assert not _relire(tmp_path).get("mistral_cle_api")
+    assert not dlg._commencer_apres_verif
+
+
+def test_lien_local_inactif_pendant_le_test(qapp, tmp_path):
+    from debrief_meet.core.config import Config
+    from debrief_meet.ui.premier_lancement import PremierLancement
+
+    class _ThreadEnCours:
+        def isRunning(self):
+            return True
+
+    dlg = PremierLancement(Config(chemin=tmp_path / "config.json"))
+    dlg.champ_cle.setText("cle")
+    assert dlg.lien_local.isEnabled()
+    dlg._thread = _ThreadEnCours()
+    dlg._maj_commencer()
+    assert not dlg.lien_local.isEnabled()
+
+
+def test_configurer_plus_tard_sortie_visible_en_ligne_sans_cle(qapp, tmp_path):
+    from debrief_meet.core.config import Config
+    from debrief_meet.ui.premier_lancement import PremierLancement
+    dlg = PremierLancement(Config(chemin=tmp_path / "config.json"))
+    assert dlg.lien_plus_tard.text() == "Configurer plus tard"
+    dlg.lien_plus_tard.click()
+    relu = _relire(tmp_path)
+    assert relu.get("mode_transcription") == "distant" and relu.get("accueil_fait")
+    assert dlg.result() == dlg.DialogCode.Rejected
+
+
+# ── 16. Assistants fermés par Échap pendant le test ──────────────────────────────
+
+def test_assistant_mistral_ferme_pendant_le_test_n_enregistre_rien(qapp, tmp_path, monkeypatch):
+    from debrief_meet.core.config import Config
+    from debrief_meet.ui import assistant_mistral as mod
+    cfg = Config(chemin=tmp_path / "config.json")
+    dlg = mod.AssistantMistral(cfg, etape=mod.ETAPE_CLE)
+    monkeypatch.setattr(dlg.assistant, "_tester", lambda valeurs: None)   # test en vol
+    dlg.champ("cle").setText("sk-tardive")
+    dlg.assistant._suivant()
+    assert dlg.assistant._en_test
+    dlg.reject()                                    # Échap
+    dlg.assistant._sur_succes("sk-tardive")         # le succès arrive après
+    assert not _relire(tmp_path).get("mistral_cle_api")
+
+
+def test_assistant_bluemind_ferme_pendant_le_test_n_enregistre_rien(qapp, tmp_path, monkeypatch):
+    from debrief_meet.core.config import Config
+    from debrief_meet.ui import assistant_bluemind as mod
+    cfg = Config(chemin=tmp_path / "config.json")
+    connexions = []
+    dlg = mod.AssistantBlueMind(cfg, etape=mod.ETAPE_CONNEXION,
+                                sur_connexion=lambda: connexions.append(1))
+    monkeypatch.setattr(dlg.assistant, "_tester", lambda valeurs: setattr(
+        dlg.assistant, "_a_enregistrer", ("https://bm.exemple.com/api", "a@b.fr", "k")))
+    dlg.champ("serveur").setText("https://bm.exemple.com")
+    dlg.champ("email").setText("a@b.fr")
+    dlg.champ("cle").setText("k")
+    dlg.assistant._suivant()
+    dlg.reject()
+    dlg.assistant._sur_succes("Alix", "a@b.fr")
+    relu = _relire(tmp_path)
+    assert not relu.get("bluemind_token") and connexions == []
+
+
+def test_assistant_reste_fonctionnel_sans_fermeture(qapp, tmp_path, monkeypatch):
+    from debrief_meet.core.config import Config
+    from debrief_meet.ui import assistant_mistral as mod
+    cfg = Config(chemin=tmp_path / "config.json")
+    dlg = mod.AssistantMistral(cfg, etape=mod.ETAPE_CLE)
+    monkeypatch.setattr(dlg.assistant, "_tester", lambda valeurs: None)
+    dlg.champ("cle").setText("sk-ok")
+    dlg.assistant._suivant()
+    dlg.assistant._sur_succes("sk-ok")
+    assert _relire(tmp_path).get("mistral_cle_api") == "sk-ok"
+
+
+def test_retour_d_un_assistant_de_bienvenue_pendant_le_test_l_abandonne(qapp, tmp_path, monkeypatch):
+    from debrief_meet.core.config import Config
+    from debrief_meet.ui.premier_lancement import PremierLancement
+    dlg = PremierLancement(Config(chemin=tmp_path / "config.json"))
+    dlg.ouvrir_guide_mistral()
+    corps = dlg.assistant
+    monkeypatch.setattr(corps, "_tester", lambda valeurs: None)
+    corps.aller(2)
+    corps.champ("cle").setText("sk-tardive")
+    corps._suivant()
+    dlg.reject()                                  # Échap = Retour à l'accueil
+    corps._sur_succes("sk-tardive")
+    assert not _relire(tmp_path).get("mistral_cle_api")

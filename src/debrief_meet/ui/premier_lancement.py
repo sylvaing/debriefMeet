@@ -16,8 +16,10 @@ Règles :
   inactif. La clé est « requise » pour le mode en ligne : sans elle, rien de ce que
   promet l'écran (transcription, CR) ne marcherait.
 - Les sorties sans clé restent possibles et explicites : le lien « sur cet
-  ordinateur » (mode local), ou Échap (= en ligne sans clé, le défaut sûr de docs/45 ;
-  la clé se pose ensuite dans les Préférences ou à la première demande de CR).
+  ordinateur » (mode local), ou « Configurer plus tard » / Échap (= en ligne sans
+  clé, le défaut sûr de docs/45 ; la clé se pose ensuite dans les Préférences ou à
+  la première demande de CR).
+- Une vérification de clé encore en vol quand la carte se ferme est ignorée.
 - `accueil_fait` passe à vrai dans tous les cas — jamais de harcèlement au lancement
   suivant.
 
@@ -88,6 +90,9 @@ class PremierLancement(CarteFlottante):
         self._config = config
         self._cle_verifiee: str | None = None
         self._commencer_apres_verif = False
+        # Carte fermée (choix fait) : une vérification encore en vol ne doit plus
+        # rien écrire — elle réécrivait le mode local en distant.
+        self._fermee = False
         self._thread: QThread | None = None
         self._testeur = None
         self.assistant: CorpsAssistant | None = None
@@ -206,7 +211,19 @@ class PremierLancement(CarteFlottante):
         self.lien_local = _lien("Je préfère transcrire sur cet ordinateur, sans envoi")
         self.lien_local.setStyleSheet(_STYLE_LIEN.replace("font-weight: 600", "font-weight: 400"))
         self.lien_local.clicked.connect(self.choisir_local)
-        lay_pied.addWidget(self.lien_local, 0, Qt.AlignmentFlag.AlignLeft)
+        liens = QHBoxLayout()
+        liens.setSpacing(12)
+        liens.addWidget(self.lien_local, 0, Qt.AlignmentFlag.AlignLeft)
+        liens.addStretch(1)
+        # Sortie hors ligne VISIBLE (elle n'existait que par Échap) : en ligne, sans
+        # clé — la clé se pose ensuite dans les Préférences ou au premier CR.
+        self.lien_plus_tard = _lien("Configurer plus tard")
+        self.lien_plus_tard.setStyleSheet(_STYLE_LIEN.replace("font-weight: 600", "font-weight: 400"))
+        self.lien_plus_tard.setToolTip("Ouvrir debriefMeet sans clé : vous la saisirez "
+                                       "dans les Préférences ou à la première demande de CR.")
+        self.lien_plus_tard.clicked.connect(self.configurer_plus_tard)
+        liens.addWidget(self.lien_plus_tard, 0, Qt.AlignmentFlag.AlignRight)
+        lay_pied.addLayout(liens)
         lay.addWidget(pied)
 
     def _titre_etape(self, numero: str, titre: str, mention: str, *, pleine: bool) -> QHBoxLayout:
@@ -252,6 +269,9 @@ class PremierLancement(CarteFlottante):
             "" if pret else "Collez votre clé Mistral — ou choisissez de transcrire "
                             "sur cet ordinateur.")
         self.bouton_verifier.setEnabled(bool(self.champ_cle.text().strip()) and not en_test)
+        # Pendant le test, l'issue est déjà engagée (« Commencer » attend son verdict) :
+        # changer de mode à ce moment-là ferait courir les deux choix l'un contre l'autre.
+        self.lien_local.setEnabled(not en_test)
 
     def verifier(self) -> None:
         """« Vérifier » : teste la clé (appel `v1/models`) et ne l'enregistre qu'en cas
@@ -280,6 +300,8 @@ class PremierLancement(CarteFlottante):
 
     @Slot(str)
     def _sur_cle_ok(self, cle: str) -> None:
+        if self._fermee:
+            return
         self._config.set("mistral_cle_api", cle)
         self._config.sauvegarder()
         self._cle_verifiee = cle
@@ -292,6 +314,8 @@ class PremierLancement(CarteFlottante):
 
     @Slot(str)
     def _sur_cle_ko(self, message: str) -> None:
+        if self._fermee:
+            return
         self._thread = None
         self._commencer_apres_verif = False
         self._afficher_statut_cle(f"Clé refusée : {message}", C.DANGER)
@@ -322,6 +346,8 @@ class PremierLancement(CarteFlottante):
     def _revenir(self, apres) -> None:
         assistant, self.assistant = self.assistant, None
         if assistant is not None:
+            if apres is None:
+                assistant.abandonner()     # Retour/Échap pendant un test : ignoré
             assistant.hide()
             self.corps.removeWidget(assistant)
             assistant.deleteLater()
@@ -370,9 +396,15 @@ class PremierLancement(CarteFlottante):
     def choisir_local(self) -> None:
         """« Je préfère transcrire sur cet ordinateur, sans envoi » : mode local, sans
         clé (une clé tapée mais non vérifiée n'est pas enregistrée)."""
+        self._commencer_apres_verif = False
         self._terminer(mode_transcription.LOCAL)
 
+    def configurer_plus_tard(self) -> None:
+        """« Configurer plus tard » : la sortie d'Échap, rendue visible."""
+        self.reject()
+
     def _terminer(self, mode: str) -> None:
+        self._fermee = True
         self._enregistrer(mode)
         self.accept()
 
@@ -383,6 +415,8 @@ class PremierLancement(CarteFlottante):
         if self.assistant is not None:
             self._revenir(None)
             return
+        self._commencer_apres_verif = False
+        self._fermee = True
         self._enregistrer(mode_transcription.DISTANT)
         super().reject()
 

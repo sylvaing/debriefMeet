@@ -999,6 +999,99 @@ def _rendre_chantier_4(sortie: Path, racine: Path) -> list[Path]:
     return rendus
 
 
+def _rendre_revue(sortie: Path, racine: Path) -> list[Path]:
+    """Corrections après revue (docs/54 §10) : sélection multiple sans réunion éligible
+    (bouton grisé), enregistrement non associé en mode distant (titre unique, rappel
+    « Transcrire »), onglet CR vide sans flèche, illustration BlueMind 2, carte de
+    bienvenue (« Configurer plus tard »)."""
+    from datetime import date, timedelta
+
+    from PySide6.QtWidgets import QWidget
+
+    from debrief_meet.core import mode_transcription
+    from debrief_meet.core.fichiers import chemin_reunion
+    from debrief_meet.core.modes import MachineEtats, Mode
+    from debrief_meet.ui.assistant_etape import pixmap_svg
+    from debrief_meet.ui.fenetre_principale import FenetrePrincipale
+    from debrief_meet.ui.panneau_reunion import ONGLET_CR
+    from debrief_meet.ui.premier_lancement import PremierLancement
+
+    rendus: list[Path] = []
+    app = QApplication.instance()
+
+    def capture(widget, nom):
+        app.processEvents()
+        chemin = sortie / f"{nom}.png"
+        widget.grab().save(str(chemin))
+        rendus.append(chemin)
+
+    def fenetre(sous, prompts=None, machine=None):
+        dossier = racine / sous / "reunions"
+        chemins = _peupler_c2(dossier)
+        cfg = _config_demo(racine / sous, mode_transcription.DISTANT)
+        cfg.set("dossier_reunions", str(dossier))
+        if prompts is not None:
+            cfg.set("prompts", prompts)
+        mode_transcription.initialiser(cfg)
+        fen = FenetrePrincipale(machine or MachineEtats(), cfg, gestionnaire=_faux_diar(),
+                                bluemind_store=_store_c2(racine / sous),
+                                gestionnaire_cr_mistral=_faux_mistral())
+        fen._reunion_view._modele.definir_aujourdhui(date(2026, 11, 28))
+        fen._reunion_view.recharger()
+        fen.resize(1280, 800)
+        fen._recording_controller._timer.stop()
+        return fen, chemins
+
+    # Sélection multiple : la réunion « Audio seul » seule + une autre « Audio seul »
+    fen, ch = fenetre("selection")
+    md2 = chemin_reunion(ch[2].parent.parent, datetime(2026, 11, 25, 15, 0))
+    md2.parent.mkdir(parents=True, exist_ok=True)
+    md2.write_text(ch[2].read_text(encoding="utf-8"), encoding="utf-8")
+    fen._reunion_view.recharger()
+    vue = fen._reunion_view
+    vue._selectionner_lignes([vue._modele.ligne_pour_chemin(c) for c in (ch[2], md2)])
+    capture(fen, "R1_selection_audio_seul_bouton_grise")
+    vue._selectionner_lignes([vue._modele.ligne_pour_chemin(c) for c in (ch[0], ch[2])])
+    capture(fen, "R2_selection_mixte_bouton_actif")
+
+    # Enregistrement non associé, mode distant
+    machine = MachineEtats()
+    fen, ch = fenetre("enregistrement", machine=machine)
+    secondes = 23 * 60 + 41
+    debut = (datetime.now() - timedelta(seconds=secondes)).replace(microsecond=0)
+    md = chemin_reunion(ch[0].parent.parent, debut)
+    md.parent.mkdir(parents=True, exist_ok=True)
+    md.write_text(f"# Réunion — {debut:%Y-%m-%d %H:%M}\n\n> brouillon\n", encoding="utf-8")
+    machine.toggle_reunion()
+    fen.definir_reunion_active(md)
+    fen.definir_etat_enregistrement(Mode.REUNION, secondes)
+    fen._recording_controller._timer.stop()
+    capture(fen, "R3_enregistrement_distant_non_associe")
+
+    # Onglet CR vide, un seul modèle de CR (pas de flèche)
+    fen, ch = fenetre("cr_vide", prompts=[{"titre": "CR simple", "contenu": "Résume."}])
+    vue = fen._reunion_view
+    vue._selectionner_lignes([vue._modele.ligne_pour_chemin(ch[1])])
+    vue._panneau.choisir_onglet(ONGLET_CR)
+    capture(fen, "R4_onglet_cr_vide_sans_fleche")
+
+    # Illustration BlueMind 2
+    import debrief_meet.ui as ui
+    chemin = sortie / "R5_bluemind_etape_2.png"
+    pixmap_svg(Path(ui.__file__).parent / "assets" / "bluemind_etape_2.svg", 520).save(str(chemin))
+    rendus.append(chemin)
+
+    # Carte de bienvenue
+    cfg = _config_demo(racine / "bienvenue", mode_transcription.DISTANT)
+    cfg.set("accueil_fait", False)
+    hote = QWidget()
+    hote.resize(760, 760)
+    carte = PremierLancement(cfg, hote)
+    carte.show()
+    capture(hote, "R6_bienvenue_configurer_plus_tard")
+    return rendus
+
+
 CHANTIERS = {
     "1": _rendre_chantier_1,
     "2": _rendre_chantier_2,
@@ -1009,6 +1102,7 @@ CHANTIERS = {
     "7": _rendre_chantier_7,
     "8": _rendre_chantier_8,
     "9": _rendre_chantier_9,
+    "revue": _rendre_revue,
 }
 
 

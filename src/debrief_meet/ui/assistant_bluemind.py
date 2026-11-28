@@ -120,6 +120,8 @@ class CorpsAssistantBlueMind(CorpsAssistant):
 
     @Slot(str, str)
     def _sur_succes(self, _nom: str, _email: str) -> None:
+        if self.abandonne():
+            return              # assistant fermé pendant le test : rien n'est enregistré
         url, email, cle = self._a_enregistrer or ("", "", "")
         self._config.set("bluemind_url", url)
         self._config.set("bluemind_email", email)
@@ -131,6 +133,8 @@ class CorpsAssistantBlueMind(CorpsAssistant):
 
     @Slot(str)
     def _sur_echec(self, message: str) -> None:
+        if self.abandonne():
+            return
         self._test_echoue(f"La connexion a échoué : {message}")
 
 
