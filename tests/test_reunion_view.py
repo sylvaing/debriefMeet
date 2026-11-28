@@ -1545,7 +1545,7 @@ def test_menu_retranscrire_lance_la_transcription_mistral(qapp, machine, tmp_pat
     vue, g, _ = _vue_transcription(tmp_path, machine)
     monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *_a, **k: True)
     entree = _entree(_barre(vue, md), "Retranscrire avec Mistral")
-    assert entree.raccourci == rv_module._RACCOURCI_TRANSCRIRE_LISIBLE
+    assert entree.raccourci == rv_module._raccourci_transcrire_lisible()
     action_par_libelle(vue._panneau.menu_plus(), "Retranscrire avec Mistral").trigger()
     assert g.transcriptions == [md]
 

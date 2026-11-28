@@ -88,11 +88,21 @@ logger = logging.getLogger(__name__)
 # sur macOS, donc une seule séquence donne ⌘T sur Mac et Ctrl+T sur Windows/Linux —
 # aucun code par plateforme. `NativeText` sert l'affichage (menu ⋯, infobulles).
 _RACCOURCI_TRANSCRIRE = "Ctrl+T"
-_RACCOURCI_TRANSCRIRE_LISIBLE = QKeySequence(_RACCOURCI_TRANSCRIRE).toString(
-    QKeySequence.SequenceFormat.NativeText)
-# Suppr se lit « ⌫ » sur macOS (touche Effacement arrière) — la maquette l'écrit ainsi.
-_RACCOURCI_SUPPRIMER_LISIBLE = "⌫" if sys.platform == "darwin" else QKeySequence(
-    QKeySequence.StandardKey.Delete).toString(QKeySequence.SequenceFormat.NativeText)
+
+
+def _raccourci_transcrire_lisible() -> str:
+    return QKeySequence(_RACCOURCI_TRANSCRIRE).toString(QKeySequence.SequenceFormat.NativeText)
+
+
+def _raccourci_supprimer_lisible() -> str:
+    """Suppr se lit « ⌫ » sur macOS (touche Effacement arrière) — la maquette l'écrit
+    ainsi. Calculé à l'appel, JAMAIS à l'import : `QKeySequence(StandardKey)` lit les
+    raccourcis du thème de plateforme, absent tant que `QApplication` n'existe pas —
+    sous Linux l'import du module segfaultait (gate pytest de la CI, 2026-11-28)."""
+    if sys.platform == "darwin":
+        return "⌫"
+    return QKeySequence(QKeySequence.StandardKey.Delete).toString(
+        QKeySequence.SequenceFormat.NativeText)
 
 # Étiquettes que la diarization pose elle-même (core/diarization.py) : tant qu'il en
 # reste une, les locuteurs sont « détectés », pas encore nommés. « Moi » est un vrai nom.
@@ -571,8 +581,8 @@ class ReunionView(QWidget):
                           and self._gestionnaire.disponible()),
             job_actif=self._job_en_cours()[0] is not None,
             a_transcription=not ligne.en_attente,
-            raccourci_transcrire=_RACCOURCI_TRANSCRIRE_LISIBLE,
-            raccourci_supprimer=_RACCOURCI_SUPPRIMER_LISIBLE,
+            raccourci_transcrire=_raccourci_transcrire_lisible(),
+            raccourci_supprimer=_raccourci_supprimer_lisible(),
         )
 
     def _detail_pour(self, ligne) -> DetailReunion:
