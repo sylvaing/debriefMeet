@@ -470,10 +470,17 @@ def passer_la_main_apres_exec() -> str:
       lancé attend la mort de ce process avant d'agir.
     - Relance après changement de mode (docs/45).
 
-    Les deux demandes sont exclusives. Rend ce qui a été lancé ("maj", "relance", "")."""
+    Un seul lanceur part : l'installeur attend notre mort, une relance parallèle
+    démarrerait l'ancienne version pendant le remplacement. Si les deux sont
+    demandées (« À la fermeture » puis « Redémarrer maintenant » d'un changement de
+    mode), c'est l'installeur qui part, AVEC relance — sinon l'app ne revient pas.
+    Rend ce qui a été lancé ("maj", "relance", "")."""
     from debrief_meet.core import mise_a_jour, redemarrage
     if mise_a_jour.est_demande():
-        mise_a_jour.appliquer()
+        if redemarrage.est_demande():
+            mise_a_jour.appliquer(relancer=True)
+        else:
+            mise_a_jour.appliquer()
         return "maj"
     if redemarrage.est_demande():
         redemarrage.relancer()

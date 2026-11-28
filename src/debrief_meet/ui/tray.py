@@ -18,12 +18,13 @@ from PySide6.QtWidgets import (
 
 from debrief_meet.core.config import Config
 from debrief_meet.core.modes import EtatVisuel, MachineEtats, Mode
-from debrief_meet.ui import dialogues
+from debrief_meet.ui import dialogues  # noqa: F401 — les tests y substituent `confirmer`
 from debrief_meet.ui.dates_fr import formater_chrono_long, titre_par_defaut
 from debrief_meet.ui.etat_icone import icone_wavemark_pour_etat
 from debrief_meet.ui.fenetre_principale import FenetrePrincipale
 from debrief_meet.ui.gestionnaire_diarization import GestionnaireDiarization
 from debrief_meet.ui.icones import icone_phosphor, icone_svg_teintee
+from debrief_meet.ui.sortie import confirmer_sortie
 from debrief_meet.ui.theme import C
 
 logger = logging.getLogger(__name__)
@@ -451,26 +452,10 @@ class IconeTray(QSystemTrayIcon):
 
     def quitter(self) -> None:
         """« Quitter » du menu. Pendant un enregistrement, on demande d'abord (docs/54
-        §4.9, proposition de la maquette retenue — à valider) : quitter arrêtait la
-        réunion sans prévenir. « Arrêter et quitter » passe par l'arrêt NORMAL de la
-        réunion (durée écrite, audio finalisé) avant de quitter."""
-        if self._machine.est_actif:
-            if not self._confirmer_quitter_pendant_enregistrement():
-                return
-            if self._machine.est_actif:      # l'enregistrement a pu finir entre-temps
-                self._machine.toggle_reunion()
-        QApplication.quit()
-
-    def _confirmer_quitter_pendant_enregistrement(self) -> bool:
-        # Le dialogue est un overlay de la fenêtre principale (docs/50) : elle doit être
-        # visible pour qu'on le voie, y compris quand on quitte depuis le tray.
-        self._afficher_fenetre_principale()
-        return dialogues.confirmer(
-            self._fenetre_principale, titre="Une réunion est en cours d’enregistrement",
-            description="Quitter debriefMeet arrête l’enregistrement. L’audio déjà capté "
-            "est conservé.",
-            label_action="Arrêter et quitter", label_annuler="Continuer", icone="record-fill",
-            intention=dialogues.Intention.DESTRUCTIF)
+        §4.9) — garde partagée avec « Redémarrer maintenant » des Préférences
+        (`ui/sortie.py`)."""
+        if confirmer_sortie(self._machine, self._fenetre_principale):
+            QApplication.quit()
 
     def _afficher_fenetre_principale(self) -> None:
         self._fenetre_principale.show()

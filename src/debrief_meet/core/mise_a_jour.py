@@ -512,12 +512,17 @@ def script_remplacement_macos(pid: int, zip_: Path, app: Path, journal: Path,
     )
 
 
-def appliquer() -> None:
+def appliquer(relancer: bool | None = None) -> None:
     """Lance l'installeur détaché — à n'appeler qu'une fois `app.exec()` rendu
     (aboutToQuit exécutés, threads joints) : le process meurt juste après, et le
-    script attend sa mort avant d'agir. Ne lève jamais."""
+    script attend sa mort avant d'agir. Ne lève jamais.
+
+    `relancer` force la relance (None = le choix mémorisé par `demander`) : une
+    installation « À la fermeture » suivie d'un « Redémarrer maintenant » pour
+    changement de mode (docs/45) doit RELANCER l'app — sinon la relance demandée
+    est perdue."""
     fichier = _fichier_demande
-    relancer = _relancer_apres
+    relancer = _relancer_apres if relancer is None else bool(relancer)
     if fichier is None:
         return
     try:

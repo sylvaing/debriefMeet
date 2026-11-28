@@ -64,9 +64,13 @@ class PreferencesView(SectionGeneral, SectionTranscription, SectionComptesRendus
         bluemind_declencher_sync: Callable[[], None] | None = None,
         parent: QWidget | None = None,
         verificateur_maj: VerificateurMaj | None = None,
+        garde_sortie: Callable[[], bool] | None = None,
     ) -> None:
         QWidget.__init__(self, parent)
         self._config = config
+        # « Redémarrer maintenant » quitte l'app : pendant un enregistrement, la même
+        # question que « Quitter » du tray (`ui/sortie.py`). None = au repos (tests).
+        self._garde_sortie = garde_sortie
         self._verificateur_maj = verificateur_maj
         self._demarrage_auto = demarrage_auto
         self._moteur = moteur

@@ -342,3 +342,48 @@ def test_pas_de_notification_si_reglage_coupe(qapp, machine, tmp_path, monkeypat
     gcr.termine.emit(md, None)
     diar.echoue.emit(md, "boom")
     assert recus == []
+
+
+# ── 17. « Redémarrer maintenant » des Préférences pendant un enregistrement ──────
+
+def _fenetre_redemarrage(tmp_path, machine, monkeypatch, reponse):
+    from PySide6.QtWidgets import QApplication
+
+    from debrief_meet.core import redemarrage
+    from debrief_meet.ui import dialogues
+    from debrief_meet.ui.fenetre_principale import FenetrePrincipale
+    monkeypatch.setattr(redemarrage, "_demande", False)
+    quits, questions = [], []
+    monkeypatch.setattr(QApplication, "quit", lambda *a: quits.append(True))
+    monkeypatch.setattr(dialogues, "confirmer",
+                        lambda *a, **k: questions.append(k["label_action"]) or reponse)
+    fen = FenetrePrincipale(machine, _config(tmp_path))
+    prefs = fen._preferences_view
+    prefs._radio_local.setChecked(not prefs._radio_local.isChecked())   # change de mode
+    return fen, prefs, quits, questions, redemarrage
+
+
+def test_redemarrer_pendant_enregistrement_continuer_ne_quitte_pas(qapp, machine, tmp_path, monkeypatch):
+    machine.toggle_reunion()
+    fen, prefs, quits, questions, redemarrage = _fenetre_redemarrage(
+        tmp_path, machine, monkeypatch, reponse=False)
+    prefs._bandeau_redemarrage.bouton.click()
+    assert questions == ["Arrêter et quitter"]
+    assert quits == [] and machine.est_actif and not redemarrage.est_demande()
+    fen._recording_controller.deleteLater()
+
+
+def test_redemarrer_pendant_enregistrement_arreter_puis_relancer(qapp, machine, tmp_path, monkeypatch):
+    machine.toggle_reunion()
+    _, prefs, quits, _, redemarrage = _fenetre_redemarrage(
+        tmp_path, machine, monkeypatch, reponse=True)
+    prefs._bandeau_redemarrage.bouton.click()
+    assert not machine.est_actif                 # arrêt NORMAL d'abord
+    assert quits == [True] and redemarrage.est_demande()
+
+
+def test_redemarrer_au_repos_sans_question(qapp, machine, tmp_path, monkeypatch):
+    _, prefs, quits, questions, redemarrage = _fenetre_redemarrage(
+        tmp_path, machine, monkeypatch, reponse=False)
+    prefs._bandeau_redemarrage.bouton.click()
+    assert questions == [] and quits == [True] and redemarrage.est_demande()

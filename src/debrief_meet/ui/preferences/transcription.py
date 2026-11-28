@@ -351,6 +351,9 @@ class SectionTranscription:
     def _redemarrer_maintenant(self) -> None:
         """Le drapeau seul : `__main__` relance APRÈS `app.exec()` (mutex Windows et
         serveur IPC vivent jusqu'à la mort du process, docs/45)."""
+        garde = getattr(self, "_garde_sortie", None)
+        if garde is not None and not garde():
+            return              # « Continuer » : la réunion continue, rien n'est demandé
         redemarrage.demander()
         QApplication.instance().quit()
 

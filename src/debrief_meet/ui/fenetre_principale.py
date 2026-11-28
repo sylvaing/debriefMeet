@@ -31,6 +31,7 @@ from debrief_meet.ui.generateur_cr_mistral import GestionnaireCRMistral
 from debrief_meet.ui.preferences_view import PreferencesView
 from debrief_meet.ui.recording_controller import RecordingController
 from debrief_meet.ui.reunion_view import ReunionView
+from debrief_meet.ui.sortie import confirmer_sortie
 from debrief_meet.ui.theme import C
 
 # Couleur du logo par état d'activité (None = couleur de marque). Les états à
@@ -91,7 +92,8 @@ class FenetrePrincipale(QMainWindow):
         self._preferences_view = PreferencesView(
             config, demarrage_auto, moteur, reappliquer_raccourcis,
             bluemind_reinitialiser_sync, bluemind_declencher_sync, self,
-            verificateur_maj=verificateur_maj)
+            verificateur_maj=verificateur_maj,
+            garde_sortie=lambda: confirmer_sortie(machine, self))
 
         self._pages = QStackedWidget(self)
         self._index_pages: dict[int, int] = {}

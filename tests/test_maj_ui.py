@@ -428,6 +428,26 @@ def test_redemarrer_maintenant_relance_apres_le_handoff(ctx, handoff_macos, tmp_
     assert 'open "$APP"' in (tmp_path / "cache" / "installer.sh").read_text()
 
 
+def test_a_la_fermeture_puis_redemarrage_de_mode_relance_quand_meme(
+        ctx, handoff_macos, tmp_path, monkeypatch):
+    """« À la fermeture » choisi, puis « Redémarrer maintenant » dans Préférences ›
+    Transcription (changement de mode, docs/45) : l'installeur part AVEC relance —
+    la relance demandée était perdue (corrections après revue, point 11)."""
+    from debrief_meet import __main__ as principal
+    from debrief_meet.core import redemarrage
+
+    monkeypatch.setattr(redemarrage, "_demande", False)
+    relances = []
+    monkeypatch.setattr(redemarrage, "relancer", lambda: relances.append(True))
+    ctrl, verif, _ = ctx
+    _pret(ctrl, verif)
+    ctrl.popover.boutons[popover_maj.A_LA_FERMETURE].click()
+    redemarrage.demander()
+    assert principal.passer_la_main_apres_exec() == "maj"
+    assert 'open "$APP"' in (tmp_path / "cache" / "installer.sh").read_text()
+    assert relances == []      # un seul lanceur : l'installeur relance lui-même
+
+
 def test_sans_choix_le_quitter_n_installe_rien(ctx, handoff_macos, monkeypatch):
     from debrief_meet import __main__ as principal
     from debrief_meet.core import redemarrage
