@@ -42,23 +42,35 @@ def test_succes_emet_reussi_et_journalise_en_info(caplog):
 
 
 @respx.mock
-def test_url_sans_api_journalise_un_warning_nommant_l_url(caplog):
-    """Cas réel du 2026-09-11 : `ClientBlueMind` refuse l'URL AVANT tout appel réseau.
-    Le log doit nommer et la cause et la valeur fautive — sans quoi le diagnostic ne dit
-    ni que le bouton a été cliqué, ni ce qui avait été saisi."""
-    mauvaise = "https://bm.example.com"     # /api manquant
+def test_url_sans_api_est_completee_et_reussit(caplog):
+    """Cas réel du 2026-09-11 (URL saisie sans `/api`) : depuis docs/54 §4.15, le client
+    ajoute le suffixe lui-même — l'adresse du webmail suffit."""
+    _route_identite()
+    reussites = []
+    w = TesteurConnexionBlueMind("https://bm.example.com", "token", EMAIL, True)
+    w.reussi.connect(lambda nom, mail: reussites.append((nom, mail)))
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        w.executer()
+    assert reussites == [("Sylvain Garcia", EMAIL)]
+
+
+@respx.mock
+def test_url_invalide_journalise_un_warning_nommant_l_url(caplog):
+    """`ClientBlueMind` refuse une adresse sans hôte AVANT tout appel réseau. Le log doit
+    nommer la valeur fautive — sans quoi le diagnostic ne dit ni que le bouton a été
+    cliqué, ni ce qui avait été saisi."""
+    mauvaise = "https://"
     echecs = []
     w = TesteurConnexionBlueMind(mauvaise, "token", EMAIL, True)
     w.echec.connect(echecs.append)
     with caplog.at_level(logging.INFO, logger=LOGGER):
         w.executer()
 
-    assert len(echecs) == 1 and "/api" in echecs[0]
+    assert len(echecs) == 1 and "invalide" in echecs[0]
     assert [r.levelno for r in caplog.records] == [logging.WARNING]
     message = caplog.records[0].getMessage()
     assert "échoué" in message
     assert mauvaise in message, "la valeur saisie doit être lisible au log"
-    assert "/api" in message
 
 
 @respx.mock

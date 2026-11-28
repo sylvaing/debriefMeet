@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import warnings
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -19,7 +20,7 @@ class ErreurBlueMind(Exception):
 
 
 class ErreurConfigurationBlueMind(ErreurBlueMind):
-    """URL mal formée (ex. sans le suffixe `/api`)."""
+    """Adresse du serveur vide ou sans hôte."""
 
 
 class ErreurAuthBlueMind(ErreurBlueMind):
@@ -38,15 +39,49 @@ class ErreurServeurBlueMind(ErreurBlueMind):
     """Autre code d'erreur HTTP (4xx/5xx non mappé ci-dessus)."""
 
 
-def valider_url(url: str) -> str:
-    """Normalise (retire le `/` final superflu) et valide l'URL de base.
+def normaliser_url(url: str) -> str:
+    """Adresse saisie → URL de base de l'API (`https://hôte/api`), fonction pure.
 
-    Lève `ErreurConfigurationBlueMind` si le suffixe `/api` est absent — cf.
-    docs/40 §9 : c'est l'erreur la plus fréquente à la saisie."""
-    normalisee = url.strip().rstrip("/")
-    if not normalisee.endswith("/api"):
+    L'utilisateur colle l'adresse de son **webmail** ; l'API vit sous `/api` du même
+    hôte. Oublier ce suffixe était l'erreur la plus fréquente à la saisie (docs/40 §9,
+    diagnostic du 2026-09-11) : on l'ajoute au lieu de la refuser (docs/54 §4.15).
+
+    - espaces autour retirés ; schéma absent → `https://` ;
+    - requête et fragment retirés (`…/webmail/?_task=mail#x`) ;
+    - chemin contenant un segment `api` → tronqué juste après lui (garde un préfixe de
+      reverse proxy : `https://h/bluemind/api/x` → `https://h/bluemind/api`) ;
+    - sinon le chemin est celui d'une page du webmail (`/webmail/`, `/mail/`…) : il est
+      **remplacé** par `/api`. Un BlueMind publié sous un préfixe doit donc être saisi
+      avec son `/api` — cas jamais rencontré, BlueMind occupe son propre hôte.
+
+    Chaîne vide (ou blanche) → chaîne vide : « interco non configurée », pas une URL.
+    """
+    brute = url.strip()
+    if not brute:
+        return ""
+    if "://" not in brute:
+        brute = "https://" + brute.lstrip("/")
+    morceaux = urlsplit(brute)
+    schema = (morceaux.scheme or "https").lower()
+    hote = morceaux.netloc
+    segments = [s for s in morceaux.path.split("/") if s]
+    if "api" in segments:
+        segments = segments[: segments.index("api") + 1]
+    else:
+        segments = ["api"]
+    return urlunsplit((schema, hote, "/" + "/".join(segments), "", ""))
+
+
+def valider_url(url: str) -> str:
+    """Normalise (`normaliser_url`) puis valide l'URL de base.
+
+    Lève `ErreurConfigurationBlueMind` si l'adresse est vide ou sans hôte — l'absence
+    du suffixe `/api` n'est plus une erreur depuis docs/54 §4.15 : il est ajouté."""
+    normalisee = normaliser_url(url)
+    if not normalisee or not urlsplit(normalisee).netloc:
         raise ErreurConfigurationBlueMind(
-            "L'URL de l'API BlueMind se termine par /api (ex. https://bm.exemple.com/api)."
+            "Adresse du serveur BlueMind manquante ou invalide "
+            "(ex. https://bm.exemple.com)."
         )
     return normalisee
 
