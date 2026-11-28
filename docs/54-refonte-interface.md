@@ -473,6 +473,8 @@ Windows ou GNOME, ni avec un vrai micro, un vrai serveur BlueMind ou un vrai éc
 13. « Conserver l'audio des réunions » gardé dans le bloc local (absent de la maquette, non
     listé parmi les réglages retirés).
 
+**Blocage intermittent de la suite** : 2 fois le 2026-11-28, `pytest` s'est figé (0 % CPU, > 8 min) en cours de suite avec couverture — vu une fois dans `test_reunion.py` par l'agent du chantier 4 ; non reproduit sur 2 relances complètes (2174 passed, avec et sans couverture). Cause non trouvée, à surveiller (pas de `pytest-timeout` dans le venv).
+
 **Non fait** : interception de ⌘Q ; fuite possible du QThread de test de connexion si l'on
 quitte pendant un test ; notifications à boutons (hors périmètre, §6) ; CLAUDE.md mis à jour
 (prédicat `avec_dictee_journal()` retiré, statut de phase).
