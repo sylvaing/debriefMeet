@@ -636,3 +636,113 @@ sélection par le modèle), une vraie association BlueMind (dialogue simulé). H
 périmètre comme prévu : erreurs dans le panneau (3), Préférences (4), feuille
 d'association (5), tray (6), mise à jour (7), bandeau chrono + vu-mètres (8), états
 vides de la liste (9).
+
+### Chantier 3 — Erreurs dans le panneau, état Échec, dialogues revus (2026-11-28)
+
+**Livré** (§4.8, §4.9) :
+- **Cause classée par TYPE d'exception** (`core/erreurs_traitement.py`, pur Python) :
+  `ErreurQuotaMistral` → *quota*, `ErreurPaiementMistral` → *paiement*,
+  `ErreurAuthMistral` → *clé*, `ErreurAucunAudio` → *aucun audio*, tout le reste →
+  *générique*. Nouvelle `ErreurAucunAudioMistral(ErreurMistral, ErreurAucunAudio)` levée
+  par `_transcrire_via_voxtral` quand toutes les pistes sont absentes ou silencieuses
+  (les échecs d'envoi remontent d'eux-mêmes : arriver là veut dire silence). Le
+  classement se fait **dans les workers** (où l'exception existe encore) ; le signal
+  interne `erreur` porte un `ErreurTraitement`, les gestionnaires exposent
+  `derniere_erreur()` (posée AVANT l'émission) et **les signaux publics
+  `echoue`/`transcription_echouee` gardent leur forme `(md, str)`** : `PAIRES_FIN` et le
+  test qui parcourt les vraies classes sont inchangés et verts.
+- **Bandeau dans le panneau** (`BandeauEchec`, `actions_reunion.bandeau_echec` /
+  `boutons_echec`, fonctions pures) au-dessus des actions, aux libellés et tons de la
+  maquette `Erreurs` : 429 ambre « Mistral est saturé pour le moment » (Réessayer ·
+  Copier le détail) ; 402 rouge (Ouvrir la console Mistral ↗ · Réessayer) ; 401/403 rouge
+  « La clé Mistral a été refusée » (Corriger la clé → `AssistantMistral(etape=ETAPE_CLE)`,
+  nouveau paramètre) ; aucun audio gris (Vérifier le micro → Préférences via le nouveau
+  signal `ReunionView.preferences_demandees` · Supprimer la réunion) ; générique rouge,
+  titre selon le traitement (« La génération du CR a échoué », « La transcription a
+  échoué », « L'identification des locuteurs a échoué »), message brut (Réessayer · Copier
+  le détail). Les boutons d'échec **remplacent l'action principale** (Réessayer devient le
+  geste principal), sauf si la réunion a déjà son CR (cf. décisions). « Réessayer »
+  relance le traitement qui a échoué (CR avec **le même prompt ponctuel**, transcription
+  Mistral, transcription locale, locuteurs) et reste inactif pendant un autre job.
+  « Copier le détail » : version, traitement, identité horodatée de la réunion, type
+  d'exception + message complet (code HTTP, motif `detail_429`).
+- **État Échec** (`HistoryState.ECHEC`, pastille « Échec » `DANGER`/`DANGER_BG` comme la
+  maquette) ; un job en cours prime toujours sur l'échec. Le filtre « Sans CR » inclut
+  les échecs (même sur une réunion qui a un CR). Mémorisé dans `CaptureModel`
+  (`definir_echec`/`echec_de`), clé = **`identite_reunion`** (préfixe horodaté, nouveau
+  dans `core/fichiers`) : l'échec survit au renommage. Effacé par un succès, par tout
+  nouveau lancement (`demarre`), et par une correction de clé réussie.
+- **Plus aucun `avertir()` bloquant** sur les échecs des 4 traitements, et **plus de
+  dialogue de succès** « CR généré — Ouvrir » / « Transcription terminée — Ouvrir ».
+- **Dialogues §4.9** aux libellés de la maquette `Dialogues` : « Supprimer « titre » ? »
+  (Supprimer) / « Supprimer N réunions ? » (liste des titres, « Supprimer les N ») ;
+  « Supprimer l'audio de cette réunion ? » (+ note « Libère environ N Mo. ») ;
+  « Remplacer le compte-rendu ? » (cite le prompt qui va rédiger) ; « Remplacer la
+  transcription ? » (Retranscrire) ; « Envoyer cette réunion à Mistral ? » (note « Cette
+  question n'est posée qu'une fois. ») ; « Une réunion est en cours d'enregistrement »
+  au Quitter du tray (Continuer · Arrêter et quitter). `dialogues.confirmer` gagne `note`
+  et `label_annuler`, et `construire_confirmation` (le dialogue sans `exec`, pour les
+  rendus et tests).
+- `scripts/rendu_refonte.py --chantier 3` : 14 rendus (5 bandeaux, ligne Échec, variante
+  CR déjà là, 7 dialogues) dans `.maquette-refonte/rendus/chantier-3/`.
+
+**Tests** : 1887 passed → **1931 passed**, 0 échec, 6 deselected (`not integration`,
+segfault de teardown préexistant après le rapport). Nouveau
+`tests/test_echecs_traitement.py` (43) : classement par type, transport par les **vrais**
+gestionnaires (catégorie lue dans le handler du signal), chaque cause (bandeau visible,
+ton, titre, ordre des boutons, CLIC qui relance le job / copie le détail / ouvre l'URL /
+ouvre l'assistant à l'étape 3 / ouvre les Préférences / supprime la réunion), persistance
+au changement de sélection et au rechargement, survie au renommage, effacement au succès
+et au relancement, filtre « Sans CR », chaque dialogue (titre, bouton, note, effet), et
+Quitter pendant un enregistrement (Continuer ne quitte pas, Arrêter et quitter arrête la
+réunion PUIS quitte, l'item du menu passe par la question). Régression simulée vérifiée
+(neutraliser la mémorisation de l'échec fait échouer 12 tests). 4 tests de
+`test_reunion_view.py` réécrits (ils figeaient les dialogues de succès/échec retirés).
+
+**Décisions prises à revoir** :
+- **Durée de vie de l'échec : mémoire de session seulement** (§8 ouvert) — un
+  redémarrage l'efface et la ligne reprend l'état de ses fichiers. Un sidecar dans le
+  dossier de la réunion le ferait survivre ; non fait, plus prudent et réversible.
+- **Dialogue « Quitter pendant un enregistrement » implémenté** (proposition de maquette
+  « à valider ») : protecteur. « Arrêter et quitter » passe par l'arrêt **normal** de la
+  réunion (durée écrite, audio finalisé) avant `QApplication.quit`. Seul le « Quitter »
+  du tray est intercepté — ⌘Q / menu application macOS ne passent pas par là.
+- **Dialogues de succès supprimés sans remplacement**, sauf un toast discret dans le
+  panneau (« CR prêt : « titre » », « Transcription terminée : … », « Locuteurs
+  identifiés : … ») quand la réunion terminée n'est **pas** celle affichée.
+- **Échec sur une réunion qui a déjà son CR** (régénération ratée) : « Copier le CR »
+  reste l'action principale et les boutons d'échec passent en contour juste après
+  (« l'action principale devient Réessayer quand pertinent » — ici elle ne l'est pas).
+- **Consentement Mistral** : la clé existante `mistral_confidentialite_acceptee` est
+  réutilisée (aucune nouvelle clé, aucune migration). Le texte dit ce qui part : la
+  transcription si le CR peut s'appuyer dessus, sinon l'audio (nombre de pistes, durée).
+- **« Corriger la clé » réussi = échec résolu** : le bandeau disparaît et l'action
+  normale revient, sans relance automatique.
+- **« Vérifier le micro »** ouvre les Préférences sans viser de section (le chantier 4
+  les refait en parallèle ; à router vers la section Audio ensuite).
+- **429 sur le CR** : la phrase « Le découpage automatique a aussi échoué. » n'est
+  affichée que pour une transcription Mistral (pas de repli découpage sur la rédaction).
+- **403 `tier_not_allowed`** (modèle hors abonnement) tombe dans « La clé Mistral a été
+  refusée », faute de type distinct ; `ErreurModeleIndisponibleMistral` (429 à plafond
+  nul) va volontairement au générique (« réessayez dans quelques minutes » serait faux).
+- **« Aucun son exploitable »** ne vient que du chemin Mistral (pistes silencieuses) :
+  côté local, « toutes les pistes en échec » est un échec d'exécution, pas un silence →
+  générique.
+- Libellés inventés : titres génériques ci-dessus, toasts « Détail copié », « CR prêt »,
+  « Locuteurs identifiés », texte « La transcription part vers l'API Mistral… », variante
+  plurielle « Supprimer l'audio de N réunions ? ».
+
+**Écarts à la maquette** (rendus comparés à `Erreurs` et `Dialogues`) :
+- Les boutons d'échec sont **dans la barre d'actions** (suivis de Copier la
+  transcription ▾, 📁, ⋯), pas dans une carte séparée : la maquette `Erreurs` montre des
+  cartes de démonstration, le panneau réel a une seule barre.
+- Dialogues : la **tuile d'icône** du `DialogueGabarit` est conservée (style actuel) ;
+  la maquette n'en a pas. Un blanc d'environ 30 px entre la description et les boutons
+  est **préexistant** (vérifié sur HEAD avant chantier).
+- « Recherche dans votre agenda… » / « Aucun événement à cette heure-là » : chantier 5,
+  non touchés.
+
+**Blocages / non fait** : rien de bloquant. **Non vérifié** : un vrai échec Mistral de
+bout en bout dans l'app (toutes les causes sont simulées par leurs types d'exception), le
+dialogue Quitter réellement ouvert depuis le tray natif (testé par appel et par
+`trigger()` de l'action), le rendu natif macOS/Windows (rendus offscreen Fusion).
