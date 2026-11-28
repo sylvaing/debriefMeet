@@ -18,6 +18,12 @@ from PySide6.QtWidgets import (
 
 from debrief_meet.core.config import Config
 from debrief_meet.core.modes import EtatVisuel, MachineEtats, Mode
+from debrief_meet.platform.interfaces import (
+    ACTION_DEFAUT,
+    ActionNotification,
+    NotificationNative,
+    NotificationsSysteme,
+)
 from debrief_meet.ui import dialogues  # noqa: F401 — les tests y substituent `confirmer`
 from debrief_meet.ui.dates_fr import formater_chrono_long, titre_par_defaut
 from debrief_meet.ui.etat_icone import icone_wavemark_pour_etat
@@ -52,6 +58,53 @@ TITRE_TRANSCRIPTION_TERMINEE = "Transcription terminée"
 TITRE_LOCUTEURS_IDENTIFIES = "Locuteurs identifiés"
 TITRE_TRANSCRIPTION_ECHOUEE = "Transcription échouée"
 TITRE_LOCUTEURS_ECHOUEE = "Identification des locuteurs échouée"
+
+
+# Boutons des notifications natives (docs/55 §7.1, maquette `Notifications`).
+# `premier_plan` : l'action ouvre la fenêtre ou un dialogue, l'OS doit activer l'app.
+ACTION_DEMARRER = ActionNotification("demarrer", "Démarrer l'enregistrement")
+ACTION_IGNORER = ActionNotification("ignorer", "Ignorer")
+ACTION_COPIER_CR = ActionNotification("copier_cr", "Copier le CR")
+ACTION_OUVRIR = ActionNotification("ouvrir", "Ouvrir", premier_plan=True)
+ACTION_GENERER_CR = ActionNotification("generer_cr", "Générer le CR", premier_plan=True)
+ACTION_INSTALLER = ActionNotification("installer", "Installer", premier_plan=True)
+ACTION_PLUS_TARD = ActionNotification("plus_tard", "Plus tard")
+
+# Déclarés au démarrage de l'adaptateur natif (catégories macOS) : TOUT jeu publié
+# par ce module doit figurer ici, sinon sa première notification peut sortir sans
+# bouton (un test le vérifie).
+JEUX_ACTIONS: list[tuple[ActionNotification, ...]] = [
+    (ACTION_DEMARRER, ACTION_IGNORER),
+    (ACTION_COPIER_CR, ACTION_OUVRIR),
+    (ACTION_GENERER_CR,),
+    (ACTION_INSTALLER, ACTION_PLUS_TARD),
+]
+
+TEXTE_RAPPEL_NATIF = "La réunion sera associée automatiquement."
+TEXTE_MAJ_NATIF = "Installation en un clic, réunions et réglages conservés."
+TEXTE_MAJ_NATIF_MANUEL = "Téléchargement depuis la page de la version."
+
+
+def _rien() -> None:
+    """Effet des boutons « Ignorer » / « Plus tard » : la notification se ferme."""
+
+
+def _nombre_participants(evt: object) -> int:
+    """Organisateur + invités, sans doublon (l'organisateur est souvent aussi invité)."""
+    vus: set[str] = set()
+    personnes = [getattr(evt, "organisateur", None) or {}] + list(getattr(evt, "invites", None) or [])
+    for p in personnes:
+        cle = (p.get("email") or p.get("nom") or "").strip().lower()
+        if cle:
+            vus.add(cle)
+    return len(vus)
+
+
+def texte_rappel_natif(evt: object) -> str:
+    n = _nombre_participants(evt)
+    if n == 0:
+        return TEXTE_RAPPEL_NATIF
+    return f"{n} participant{'s' if n > 1 else ''}. {TEXTE_RAPPEL_NATIF}"
 
 
 def _titre_reunion(md) -> str:
@@ -178,6 +231,9 @@ class IconeTray(QSystemTrayIcon):
     # « Installer la mise à jour X… » — câblé par `ui/maj_actions.brancher` sur la
     # même procédure que le badge de la fenêtre.
     maj_demandee = Signal()
+    # Bouton « Installer » de la notification native (docs/55) : câblé par
+    # `ui/maj_actions.brancher` sur `ControleurMaj.installer` — un clic, pas le popover.
+    maj_installation_demandee = Signal()
 
     def __init__(
         self,
@@ -188,9 +244,15 @@ class IconeTray(QSystemTrayIcon):
         orch_reunion: object | None = None,
         parent: QWidget | None = None,
         gestionnaire_cr_mistral: object | None = None,
+        notifications: NotificationsSysteme | None = None,
     ) -> None:
         super().__init__(parent)
         self._machine = machine
+        self._gestionnaire_cr_mistral = gestionnaire_cr_mistral
+        # Notifications natives à boutons (docs/55) ; None ⇒ `showMessage` seul.
+        self._notifications = notifications
+        if notifications is not None:
+            notifications.demarrer(JEUX_ACTIONS)
         self._config = config
         self._fenetre_principale = fenetre_principale
         self._gestionnaire = gestionnaire
@@ -503,33 +565,40 @@ class IconeTray(QSystemTrayIcon):
         montre = getattr(self._fenetre_principale, "montre_reunion", None)
         if montre is not None and montre(chemin):
             return
-        self._derniere_notif = ("ouvrir", chemin, time.time() + 3600)
-        self.showMessage(
-            titre, f"« {_titre_reunion(chemin)} » — cliquez pour ouvrir la réunion.",
-            icone_wavemark_pour_etat(EtatVisuel.ERREUR if echec else EtatVisuel.TERMINE), 8000)
+        derniere = ("ouvrir", chemin, time.time() + 3600)
+        titre_md = _titre_reunion(chemin)
+        boutons: tuple = ()
+        if not echec and titre == TITRE_CR_PRET:
+            boutons = ((ACTION_COPIER_CR, lambda: self._copier_cr(chemin)),
+                       (ACTION_OUVRIR, lambda: self._executer_clic(derniere)))
+        elif not echec and titre == TITRE_TRANSCRIPTION_TERMINEE and self._cr_mistral_disponible():
+            boutons = ((ACTION_GENERER_CR, lambda: self._generer_cr(chemin)),)
+        from debrief_meet.core.fichiers import duree_reunion, formater_duree
+        duree = duree_reunion(chemin)
+        self._publier(
+            titre, f"« {titre_md} » — cliquez pour ouvrir la réunion.",
+            EtatVisuel.ERREUR if echec else EtatVisuel.TERMINE, 8000, derniere,
+            texte_natif=titre_md if duree is None else f"{titre_md} · {formater_duree(duree)}",
+            boutons=boutons)
 
     # ── Notifications micro (robustesse hot-plug, docs/25) ──────────────────────
 
     def notifier_micro_perdu(self, message: str) -> None:
         if not self._config.get("notifications"):
             return
-        self._derniere_notif = None
-        self.showMessage("Micro perdu", message, icone_wavemark_pour_etat(EtatVisuel.ERREUR), 8000)
+        self._publier("Micro perdu", message, EtatVisuel.ERREUR, 8000)
 
     def notifier_micro_muet(self, message: str) -> None:
         """Réunion enregistrée sans un son de micro (docs/44 §8.7) — le seul canal qui
         prévienne l'utilisateur avant qu'il ne découvre un compte-rendu vide."""
         if not self._config.get("notifications"):
             return
-        self._derniere_notif = None
-        self.showMessage("Aucun son capté", message,
-                         icone_wavemark_pour_etat(EtatVisuel.ERREUR), 12000)
+        self._publier("Aucun son capté", message, EtatVisuel.ERREUR, 12000)
 
     def notifier_micro_retabli(self, message: str) -> None:
         if not self._config.get("notifications"):
             return
-        self._derniere_notif = None
-        self.showMessage("Micro rétabli", message, icone_wavemark_pour_etat(EtatVisuel.TERMINE), 8000)
+        self._publier("Micro rétabli", message, EtatVisuel.TERMINE, 8000)
 
     # ── Notification F3 — début de réunion (docs/40 §8) ─────────────────────────
 
@@ -538,11 +607,14 @@ class IconeTray(QSystemTrayIcon):
             return
         avance = int(self._config.get("bluemind_notif_avance_min") or 5)
         expire = evt.debut_ms / 1000 + 600  # début + 10 min (§8)
-        self._derniere_notif = ("reunion", evt, expire)
-        self.showMessage(
-            f"« {evt.titre} »",
-            f"Commence dans {avance} min — cliquez pour enregistrer.",
-            icone_wavemark_pour_etat(EtatVisuel.REPOS), 10_000)
+        derniere = ("reunion", evt, expire)
+        self._publier(
+            f"« {evt.titre} »", f"Commence dans {avance} min — cliquez pour enregistrer.",
+            EtatVisuel.REPOS, 10_000, derniere,
+            titre_natif=f"{evt.titre} — dans {avance} min",
+            texte_natif=texte_rappel_natif(evt),
+            boutons=((ACTION_DEMARRER, lambda: self._executer_clic(derniere)),
+                     (ACTION_IGNORER, _rien)))
 
     # ── Notification « mise à jour disponible » (docs/53) ────────────────────────
 
@@ -556,11 +628,16 @@ class IconeTray(QSystemTrayIcon):
             self._maj_en_attente = (version, notes_url)
             return
         self._maj_en_attente = None
-        self._derniere_notif = ("maj", version, time.time() + 3600)
-        self.showMessage(
+        from debrief_meet.core import mise_a_jour
+        self._publier(
             "Mise à jour disponible",
             f"debriefMeet {version} est prête — cliquez pour ouvrir et installer.",
-            icone_wavemark_pour_etat(EtatVisuel.REPOS), 10_000)
+            EtatVisuel.REPOS, 10_000, ("maj", version, time.time() + 3600),
+            titre_natif=f"debriefMeet {version} est disponible",
+            texte_natif=(TEXTE_MAJ_NATIF if mise_a_jour.installation_possible()
+                         else TEXTE_MAJ_NATIF_MANUEL),
+            boutons=((ACTION_INSTALLER, self._installer_maj_depuis_notification),
+                     (ACTION_PLUS_TARD, _rien)))
 
     def _sur_reunion_demarree(self, fichier: object) -> None:
         """Câblée sur `OrchestrateurReunion.reunion_demarree` — pré-associe le
@@ -583,9 +660,72 @@ class IconeTray(QSystemTrayIcon):
         # gardé pour rester correct même si l'orchestrateur n'a pas reçu l'événement.
         renommer_dossier_reunion(md, evt.titre)
 
+    # ── Publication : native à boutons, ou repli showMessage (docs/55) ──────────
+
+    def _publier(self, titre: str, texte: str, etat: EtatVisuel, duree_ms: int,
+                 derniere: tuple | None = None, *, titre_natif: str | None = None,
+                 texte_natif: str | None = None, boutons: tuple = ()) -> None:
+        """Publie une notification. `titre`/`texte` : version `showMessage` (le texte
+        dit ce que fait le clic, faute de bouton) ; `*_natif` : version de la maquette,
+        quand les boutons le disent. `derniere` : ce que fait le clic sur le corps
+        (même tuple que `_derniere_notif`). `boutons` : `(ActionNotification, effet)`.
+        Les gardes (réglage, réunion en cours) restent chez l'appelant : le natif ne
+        change que le transport."""
+        natif = self._notifications
+        if natif is not None and natif.disponible():
+            effets = {action.identifiant: effet for action, effet in boutons}
+
+            def sur_action(identifiant: str) -> None:
+                if identifiant == ACTION_DEFAUT:
+                    self._executer_clic(derniere)
+                    return
+                effet = effets.get(identifiant)
+                if effet is None:
+                    logger.warning("Bouton de notification inconnu : %s", identifiant)
+                    return
+                effet()
+
+            notif = NotificationNative(titre_natif or titre, texte_natif or texte,
+                                       tuple(action for action, _ in boutons))
+            if natif.publier(notif, sur_action,
+                             lambda: self._publier_repli(titre, texte, etat, duree_ms, derniere)):
+                return
+        self._publier_repli(titre, texte, etat, duree_ms, derniere)
+
+    def _publier_repli(self, titre: str, texte: str, etat: EtatVisuel, duree_ms: int,
+                       derniere: tuple | None) -> None:
+        # `messageClicked` ne dit pas quelle notification a été cliquée : on mémorise
+        # la dernière émise (toute notification écrase la précédente).
+        self._derniere_notif = derniere
+        self.showMessage(titre, texte, icone_wavemark_pour_etat(etat), duree_ms)
+
+    def _cr_mistral_disponible(self) -> bool:
+        g = self._gestionnaire_cr_mistral
+        return g is not None and bool(getattr(g, "disponible", lambda: True)())
+
+    def _copier_cr(self, chemin) -> None:
+        from debrief_meet.core.fichiers import resoudre_chemin_reunion
+        if not self._fenetre_principale.copier_cr(resoudre_chemin_reunion(chemin)):
+            logger.info("« Copier le CR » depuis une notification : plus de CR pour %s", chemin)
+
+    def _generer_cr(self, chemin) -> None:
+        from debrief_meet.core.fichiers import resoudre_chemin_reunion
+        self._afficher_fenetre_principale()
+        self._fenetre_principale.generer_cr(resoudre_chemin_reunion(chemin))
+
+    def _installer_maj_depuis_notification(self) -> None:
+        """Bouton « Installer » : l'installation part (« en un clic »), là où l'entrée
+        du menu (`_installer_maj`) ouvre le popover."""
+        self._afficher_fenetre_principale()
+        self.maj_installation_demandee.emit()
+
     def _on_notification_cliquee(self) -> None:
-        if self._derniere_notif is not None:
-            type_notif, payload, expire = self._derniere_notif
+        self._executer_clic(self._derniere_notif)
+
+    def _executer_clic(self, derniere: tuple | None) -> None:
+        """Clic sur le corps d'une notification (repli `messageClicked` ou natif)."""
+        if derniere is not None:
+            type_notif, payload, expire = derniere
             if type_notif == "reunion" and time.time() <= expire:
                 self._demarrer_reunion_pre_associee(payload)
                 return
@@ -606,9 +746,8 @@ class IconeTray(QSystemTrayIcon):
 
     def _demarrer_reunion_pre_associee(self, evt: object) -> None:
         if self._machine.est_actif:
-            self.showMessage(
-                "Réunion", "Un enregistrement est déjà en cours.",
-                icone_wavemark_pour_etat(EtatVisuel.ERREUR), 6000)
+            self._publier("Réunion", "Un enregistrement est déjà en cours.",
+                          EtatVisuel.ERREUR, 6000)
             return
         self._evenement_pre_associe = evt
         if self._orch_reunion is not None:

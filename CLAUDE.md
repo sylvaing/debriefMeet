@@ -622,6 +622,18 @@ d'effet vérifiés par régression simulée. **macOS seul** (code `pa_mac_core.c
 (`make run`), la dylib non corrigée de sounddevice tourne toujours. Master amont écarté
 (265 commits, rien d'utile pour nous hors #1175, cf. §5.7).
 
+Après les notifications natives à boutons (docs/55, 2026-11-28, sur la refonte docs/54,
+**non validé manuellement**) : **2196 passed** en clone partiel (2 échecs d'environnement
+habituels), +34 tests (`test_notifications_natives.py`). macOS seul :
+`UNUserNotificationCenter` via pyobjc (`platform/macos/_pont_un.py`, seul import pyobjc ;
+`notifications_un.py`, logique testable), interface `NotificationsSysteme` dans
+`platform/interfaces.py`, `Adaptateurs.notifications` (None ⇒ repli `showMessage`,
+Windows/Linux pour l'instant — plans mesurés docs/55 §5-6). ⚠️ En `make run`
+l'**autorisation** est refusée (Python.app Homebrew, `UNErrorDomain 1`) : le repli se
+décide au verdict asynchrone, pas à la construction. ⚠️ Un *completion handler* pyobjc
+`void` doit rendre `None` : une `lambda` qui rend `Signal.emit(...)` tue le process sur
+le thread GCD.
+
 ## Environnements Python — ne pas confondre
 
 | Venv | Python | Usage |
@@ -789,6 +801,7 @@ Machines cibles Windows : Bastien (AMD Ryzen 5 PRO 5675U + iGPU Radeon), Alix (I
 | **Mode de transcription unifié (un seul build, réglage distant/local) — ✅ terminé, builds unifiés livrés sur les 3 OS depuis août 2026** | `docs/45` |
 | **Lexique de corrections (tableau « entendu → à écrire » injecté dans les prompts + biais Voxtral) — ✅ fusionné dans `main`, UI validée manuellement** | `docs/46` |
 | Diarization Voxtral V2 en mode distant — **piste mesurée** (spike du 2026-10-23, §6 : `diarize=true` ⇒ `speaker_id` par segment, compatible `context_bias` ; `voxtral-mini-latest` = déjà la V2 ; net en réunion physique, à confirmer en visio ; étiquettes propres à chaque requête ⇒ incompatible en l'état avec le repli découpage) | `docs/47` |
+| **Notifications natives à boutons — macOS `UNUserNotificationCenter` (pyobjc), repli `showMessage` ailleurs ; mesures de faisabilité par OS, permissions, packaging ; reste la validation manuelle sur bundle signé (§9)** | `docs/55` |
 | **CI GitHub Actions — builds Windows (.exe), Linux (.deb) et macOS (.dmg, sur tag ou `-f macos=true`, identité de signature via secrets) au tag `v*` ou à la demande (`gh workflow run build.yml`), Release GitHub automatique ; `make dmg` local inchangé** | `docs/52` |
 | **Mise à jour automatique — ✅ release officielle `v0.4.0` publiée le 2026-10-23 ; une rc porte son propre numéro (`vX.Y.Z-rcN` ⇔ `X.Y.ZrcN`, §4) — manifeste signé ed25519 sur la Release, vérification quotidienne, badge + tray, handoff installeur Windows/macOS après `app.exec()`, Linux manuel ; pièges : `follow_redirects` httpx, clé par défaut liée à la définition, zombie vs `kill -0`** | `docs/53` |
 | **Refonte de l'interface — 🔄 implémentée le 2026-11-28 sur `docs/refonte-interface`, à valider manuellement** (maquette interactive de 22 écrans). Dictée et Journal supprimés (mode local conservé, migration config v7), écran unique liste + panneau de détail sans aucun bouton sur les lignes, une action principale par état, menu ⋯ réduit, Préférences 10 → 5 sections, erreurs dans le panneau, pastilles sur l'icône de tray, assistant BlueMind nouveau ; style actuel conservé (variantes BlueMind et « moderne » écartées), pas de mode sombre. Découpage en 9 chantiers (§7), points ouverts §8 | `docs/54` |

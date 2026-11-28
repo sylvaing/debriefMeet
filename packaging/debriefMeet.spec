@@ -63,6 +63,13 @@ datas = [
 binaries = []
 hiddenimports = [
     "debrief_meet.platform.macos._mlx_worker",  # relancé via --mlx-worker
+    # Notifications natives (docs/55 §3.4) : le pont pyobjc est importé dans une
+    # fonction de la fabrique — un import raté ne se verrait qu'à l'exécution, sous
+    # forme de repli silencieux sur showMessage.
+    "debrief_meet.platform.macos._pont_un",
+    "objc",
+    "Foundation",
+    "UserNotifications",
 ]
 
 # ── Dépendances lourdes (ML) ───────────────────────────────────────────────────

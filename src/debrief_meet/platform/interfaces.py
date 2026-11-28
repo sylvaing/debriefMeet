@@ -191,3 +191,53 @@ class RaccourcisGlobaux(ABC):
 
     @abstractmethod
     def desactiver_tous(self) -> None: ...
+
+
+# ── Notifications système natives, avec boutons (docs/55) ──────────────────────
+
+# Identifiant rendu à `sur_action` pour un clic sur le CORPS de la notification.
+ACTION_DEFAUT = "defaut"
+
+
+@dataclass(frozen=True)
+class ActionNotification:
+    """Un bouton de notification. `premier_plan` : l'OS active l'app au clic (à poser
+    quand l'action ouvre la fenêtre ou un dialogue)."""
+    identifiant: str
+    libelle: str
+    premier_plan: bool = False
+
+
+@dataclass(frozen=True)
+class NotificationNative:
+    titre: str
+    texte: str
+    actions: tuple[ActionNotification, ...] = ()
+
+
+class NotificationsSysteme(ABC):
+    """Centre de notifications de l'OS, avec boutons d'action (docs/55).
+
+    L'appelant garde toujours un repli (`QSystemTrayIcon.showMessage`) : un adaptateur
+    peut être indisponible (autorisation refusée, app hors bundle) ou échouer après
+    coup."""
+
+    def demarrer(self, jeux_actions: "list[tuple[ActionNotification, ...]]") -> None:
+        """Déclare d'avance les jeux de boutons utilisés (une catégorie posée juste
+        avant la publication risque de ne pas être encore enregistrée à l'affichage)
+        et demande l'autorisation si l'OS en exige une. No-op par défaut."""
+
+    @abstractmethod
+    def disponible(self) -> bool:
+        """Le natif peut publier maintenant (autorisation connue et accordée)."""
+
+    @abstractmethod
+    def publier(self, notif: NotificationNative, sur_action: Callable[[str], None],
+                sur_echec: Callable[[], None] | None = None) -> bool:
+        """Publie `notif`. False ⇒ rien n'a été publié, l'appelant se replie.
+
+        `sur_action(identifiant)` est appelé sur le thread principal Qt, au plus une
+        fois, avec l'identifiant du bouton cliqué ou `ACTION_DEFAUT` (clic sur le
+        corps) — jamais quand la notification est simplement fermée.
+        `sur_echec()` est appelé (thread Qt) si la publication échoue après coup —
+        l'appelant republie alors par son repli."""

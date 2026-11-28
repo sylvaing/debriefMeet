@@ -238,6 +238,20 @@ class FenetrePrincipale(QMainWindow):
         self.afficher_reunion()
         self._reunion_view.selectionner_reunion(chemin_md)
 
+    def copier_cr(self, chemin_md) -> bool:
+        """Bouton « Copier le CR » d'une notification (docs/55 §7.1) : même copie
+        **mise en forme** que le clic sur le bouton de la fenêtre (docs/51), sans
+        ouvrir la fenêtre. False si la réunion n'a pas (ou plus) de CR."""
+        return self._reunion_view._copier_cr_mis_en_forme(Path(str(chemin_md)))
+
+    def generer_cr(self, chemin_md) -> None:
+        """Bouton « Générer le CR » d'une notification (docs/55 §7.1) : ouvre la
+        réunion puis lance le MÊME flux que le bouton de la fenêtre — association
+        BlueMind proposée avant, confirmation si un CR existe déjà."""
+        chemin = Path(str(chemin_md))
+        self.selectionner_reunion(chemin)
+        self._reunion_view._generer_cr_mistral(chemin)
+
     def montre_reunion(self, chemin_md) -> bool:
         """La réunion est-elle sous les yeux de l'utilisateur : fenêtre visible et
         active, page Réunion, et c'est elle (seule) qui occupe le panneau ? Comparé par

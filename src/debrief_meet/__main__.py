@@ -378,7 +378,8 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
 
     # Tray
     tray = IconeTray(machine, config, fenetre_principale=fenetre, gestionnaire=gestionnaire_diar,
-                     orch_reunion=orch_reunion, gestionnaire_cr_mistral=gestionnaire_cr_mistral)
+                     orch_reunion=orch_reunion, gestionnaire_cr_mistral=gestionnaire_cr_mistral,
+                     notifications=adaptateurs.notifications)
     tray.show()
 
     # F3 (suite) — notification + démarrage pré-associé en un clic (§8).

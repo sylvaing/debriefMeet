@@ -268,6 +268,9 @@ def brancher(fenetre: "FenetrePrincipale", tray: "IconeTray", verificateur: "Ver
     verificateur.verification_terminee.connect(
         lambda version: tray.definir_maj_disponible(version or None))
     tray.maj_demandee.connect(lambda: _depuis_le_tray(fenetre, verificateur))
+    # Bouton « Installer » de la notification native (docs/55 §7.1) : « en un clic »,
+    # donc l'action du popover directement (Linux : page de release, comme lui).
+    tray.maj_installation_demandee.connect(lambda: ctrl.installer())
     verificateur.telechargement_progresse.connect(ctrl.sur_progression)
     verificateur.telechargement_termine.connect(ctrl.sur_telechargement_termine)
     verificateur.telechargement_echoue.connect(ctrl.sur_telechargement_echoue)

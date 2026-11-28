@@ -12,6 +12,7 @@ from debrief_meet.platform.interfaces import (
     CaptureAudioSysteme,
     DemarrageAuto,
     MoteurTranscription,
+    NotificationsSysteme,
     PressePapiers,
     RaccourcisGlobaux,
 )
@@ -39,6 +40,9 @@ class Adaptateurs:
     presse_papiers: PressePapiers
     demarrage_auto: DemarrageAuto
     raccourcis: RaccourcisGlobaux
+    # Notifications natives à boutons (docs/55). None = repli `showMessage` du tray
+    # (Windows et Linux pour l'instant, macOS sans pyobjc).
+    notifications: NotificationsSysteme | None = None
 
 
 def _os_courant() -> str:
@@ -105,7 +109,22 @@ def _macos() -> Adaptateurs:
         presse_papiers=PressePapiersMaxOS(),
         demarrage_auto=DemarrageAutoMacOS(),
         raccourcis=raccourcis,
+        notifications=_notifications_macos(),
     )
+
+
+def _notifications_macos() -> NotificationsSysteme | None:
+    """`UNUserNotificationCenter` (docs/55 §3). Sans pyobjc, ou si le centre ne
+    s'obtient pas, le tray garde `showMessage` — jamais d'erreur visible. En `make run`
+    le centre s'obtient mais l'autorisation sera refusée : le repli se fait alors au
+    verdict, dans l'adaptateur."""
+    try:
+        from debrief_meet.platform.macos._pont_un import PontUN
+        from debrief_meet.platform.macos.notifications_un import NotificationsMacOS
+        return NotificationsMacOS(PontUN())
+    except Exception as exc:
+        logger.info("Notifications natives indisponibles (%s) — repli showMessage", exc)
+        return None
 
 
 def _windows() -> Adaptateurs:
@@ -227,6 +246,8 @@ def _linux() -> Adaptateurs:
     # par défaut, où `XGrabKey` ne fonctionne pas ; la voie propre est le portail XDG
     # `org.freedesktop.portal.GlobalShortcuts`. Seul le toggle réunion perd son
     # raccourci (l'unique raccourci global de l'app, docs/54 §5), et le tray le couvre.
+    # Notifications à boutons : plan dans docs/55 §6 (org.freedesktop.Notifications),
+    # repli showMessage d'ici là (`notifications=None`, idem Windows, docs/55 §5).
     logger.info("Raccourcis globaux non implémentés sur Linux (docs/49 L2 : "
                 "Wayland, reportés au portail XDG) — actions disponibles au tray")
 
