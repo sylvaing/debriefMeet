@@ -284,7 +284,8 @@ class ReunionView(QWidget):
         demarrage = actif and not self._enregistrement
         self._enregistrement = actif
         self._secondes_enr = secondes if actif else 0
-        self._modele.definir_ligne_en_cours(actif, secondes, self._titre_actif if actif else None)
+        self._modele.definir_ligne_en_cours(actif, secondes,
+                                            self._titre_ligne_en_cours() if actif else None)
         if actif:
             self._panneau_enr.definir_secondes(secondes)
             if demarrage:
@@ -306,6 +307,18 @@ class ReunionView(QWidget):
                 return True
         return False
 
+    def _titre_ligne_en_cours(self) -> str | None:
+        """Titre de la réunion qui s'enregistre, le MÊME pour la ligne « En cours » et
+        le panneau : le titre explicite (démarrage pré-associé), sinon « Réunion du
+        <date> » dès que son dossier est connu — plus informatif que « Réunion en
+        cours », que la ligne ne garde que dans l'instant où le dossier n'existe pas
+        encore (None → libellé par défaut du modèle)."""
+        if self._titre_actif:
+            return self._titre_actif
+        chemin = self._chemin_actif
+        debut = date_heure_reunion(chemin) if chemin is not None else None
+        return titre_par_defaut(debut) if debut is not None else None
+
     def _arreter_enregistrement(self) -> None:
         """« Arrêter » du bandeau chrono. Garde : ne bascule que pendant une réunion —
         un clic tardif (après un arrêt par le tray ou le raccourci) démarrerait sinon
@@ -320,8 +333,7 @@ class ReunionView(QWidget):
         debut = date_heure_reunion(chemin) if chemin is not None else None
         if debut is None:
             debut = datetime.now() - timedelta(seconds=self._secondes_enr)
-        titre = self._titre_actif or (titre_par_defaut(debut) if chemin is not None
-                                      else "Réunion en cours")
+        titre = self._titre_ligne_en_cours() or "Réunion en cours"
         participants: tuple[str, ...] = ()
         associe = False
         if chemin is not None and bluemind_association.existe(chemin):
@@ -329,15 +341,31 @@ class ReunionView(QWidget):
             if asso is not None:
                 associe = True
                 participants = tuple(i.nom for i in asso.invites if i.coche and i.nom)
-        # Ce que le panneau proposera à l'arrêt : sans transcription en direct (mode
-        # distant, ou local sans « Transcrire pendant l'enregistrement »), la réunion
-        # sort en « Audio seul ».
-        live = (mode_transcription.avec_transcription_locale()
-                and bool(self._config.get("transcription_live")))
-        action = "Générer le CR" if (live or not mode_transcription.avec_transcription_locale()) \
-            else "Transcrire"
         return DetailEnregistrement(titre=titre, debut=debut, participants=participants,
-                                    associe=associe, action_apres=action)
+                                    associe=associe, action_apres=self._action_apres_arret())
+
+    def _action_apres_arret(self) -> str:
+        """Libellé de l'action principale que le panneau rendra à l'arrêt — dérivé de
+        `barre_actions` elle-même, jamais d'une règle parallèle (qui annonçait
+        « Générer le CR » en mode distant alors que la réunion sort « Audio seul »).
+        Sans transcription en direct (mode distant, ou local sans « Transcrire pendant
+        l'enregistrement »), la réunion sort en « Audio seul » ; avec, « Transcrit »."""
+        local = mode_transcription.avec_transcription_locale()
+        live = local and bool(self._config.get("transcription_live"))
+        prompts = self._prompts_exploitables()
+        ctx = A.ContexteActions(
+            etat=HistoryState.TRANSCRIT if live else HistoryState.AUDIO_SEUL,
+            local=local,
+            mistral=(None if self._gestionnaire_cr_mistral is None
+                     else self._gestionnaire_cr_mistral.disponible()),
+            prompts=tuple(prompts),
+            audio=True,
+            moteur_local=(local and self._gestionnaire is not None
+                          and self._gestionnaire.disponible()),
+            a_transcription=live,
+        )
+        principale = A.barre_actions(ctx).principale
+        return principale.libelle if principale is not None else ""
 
     def definir_recherche(self, texte: str) -> None:
         """Recherche sur le titre (champ de la barre du haut, docs/54 §4.1)."""
@@ -573,6 +601,7 @@ class ReunionView(QWidget):
             prompts=tuple((t, c, i == actif) for i, (t, c) in enumerate(prompts)),
             regenerer=bool(self._gestionnaire_cr_mistral is not None
                            and self._gestionnaire_cr_mistral.disponible()),
+            job_actif=self._job_en_cours()[0] is not None,
             renommable=chemin != self._chemin_actif,
         )
 
@@ -1156,7 +1185,12 @@ class ReunionView(QWidget):
         L'association BlueMind n'est **pas** proposée ici (contrairement au flux CR,
         docs/42 §4.1) : le raccourci doit rester un geste court, et une association
         déjà faite continue d'alimenter le `context_bias` du pipeline."""
-        if self._gestionnaire_cr_mistral is None or not self._gestionnaire_cr_mistral.disponible():
+        if self._gestionnaire_cr_mistral is None:
+            return
+        if not self._gestionnaire_cr_mistral.disponible():
+            # Sans clé, ⌘T mène à l'assistant comme l'entrée « Retranscrire » du menu
+            # (docs/54 §4.3) — il ne faisait rien, sans un mot.
+            self._ouvrir_assistant_mistral()
             return
         if not pistes_audio_existantes(chemin):
             dialogues.avertir(
@@ -1398,7 +1432,8 @@ class ReunionView(QWidget):
         # porté par la ligne « En cours » et le panneau d'enregistrement.
         self._titre_actif = titre_reunion(chemin) if chemin is not None else None
         if chemin is not None and self._enregistrement:
-            self._modele.definir_ligne_en_cours(True, self._secondes_enr, self._titre_actif)
+            self._modele.definir_ligne_en_cours(True, self._secondes_enr,
+                                                self._titre_ligne_en_cours())
         if chemin is not None:
             dossier = str(chemin.parent)
             if Path(dossier).exists() and dossier not in self._watcher.directories():

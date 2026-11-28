@@ -68,23 +68,42 @@ class DetailReunion:
     prompts: tuple[tuple[str, str, bool], ...] = ()
     regenerer: bool = False                  # Mistral configuré → « Régénérer… » possible
     renommable: bool = True
+    job_actif: bool = False                  # un traitement tourne (une seule file)
 
 
 # ── Petits composants ────────────────────────────────────────────────────────────
 
-class _ZoneCliquable(QWidget):
-    """Conteneur cliquable (participants « Modifier », bouton « Associer… »)."""
+class _ZoneCliquable(QPushButton):
+    """Bouton plat à contenu composé (participants « Modifier », « Associer… »).
+
+    Un `QPushButton` plutôt qu'un `QWidget` à `mouseReleaseEvent` : il prend le focus
+    (Tab), se déclenche à Espace comme tout bouton — et à Entrée, ajouté ci-dessous —
+    et les lecteurs d'écran l'annoncent comme un bouton. Son contenu est un layout
+    d'étiquettes : la taille vient donc du layout, pas du texte (vide) du bouton."""
     clique = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFlat(True)
+        self.clicked.connect(self.clique)
 
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 — override Qt
-        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.pos()):
-            self.clique.emit()
-        super().mouseReleaseEvent(event)
+    def sizeHint(self) -> QSize:  # noqa: N802 — override Qt
+        lay = self.layout()
+        return lay.sizeHint() if lay is not None else super().sizeHint()
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 — override Qt
+        lay = self.layout()
+        return lay.minimumSize() if lay is not None else super().minimumSizeHint()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 — override Qt
+        # Hors dialogue, un QPushButton ignore Entrée (seul `autoDefault` la prend).
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.click()
+            return
+        super().keyPressEvent(event)
 
 
 def _style_primaire(nom: str, rayon: str) -> str:
@@ -107,6 +126,10 @@ def _style_secondaire(nom: str, rayon: tuple[int, int], bordure_droite: bool = T
         f" height: 38px; padding: 0 14px; font-size: 14px; font-weight: 500; }}"
         f"QPushButton#{nom}:hover {{ border-color: {C.ACCENT}; color: {C.ACCENT_INK}; }}"
         f"QPushButton#{nom}:disabled {{ color: {C.INK300}; }}")
+
+
+LIBELLE_FLECHE_VARIANTE = "Choisir une variante"
+LIBELLE_FLECHE_COPIE = "Choisir le format de copie"
 
 
 class BoutonScinde(QWidget):
@@ -142,10 +165,14 @@ class BoutonScinde(QWidget):
         lay.addWidget(self.fleche)
         self.definir("", True, "", False)
 
-    def definir(self, libelle: str, actif: bool, tooltip: str, avec_fleche: bool) -> None:
+    def definir(self, libelle: str, actif: bool, tooltip: str, avec_fleche: bool,
+                libelle_fleche: str = LIBELLE_FLECHE_VARIANTE) -> None:
         self.bouton.setText(libelle)
         self.bouton.setEnabled(actif)
         self.bouton.setToolTip(tooltip)
+        # Icône seule : sans nom, un lecteur d'écran n'annonce qu'un « bouton ».
+        self.fleche.setToolTip(libelle_fleche)
+        self.fleche.setAccessibleName(libelle_fleche)
         self.fleche.setVisible(avec_fleche)
         self.fleche.setEnabled(actif)
         nb, nf = self.bouton.objectName(), self.fleche.objectName()
@@ -273,7 +300,8 @@ def _lien(texte: str, parent: QWidget) -> QPushButton:
     bouton.setStyleSheet(
         f"QPushButton#lienPanneau {{ background: transparent; border: none; color: {C.ACCENT_INK};"
         f" font-size: 13px; font-weight: 400; padding: 0 10px; height: 34px; }}"
-        f"QPushButton#lienPanneau:hover {{ color: {C.ACCENT}; text-decoration: underline; }}")
+        f"QPushButton#lienPanneau:hover {{ color: {C.ACCENT}; text-decoration: underline; }}"
+        f"QPushButton#lienPanneau:disabled {{ color: {C.INK300}; text-decoration: none; }}")
     return bouton
 
 
@@ -427,7 +455,8 @@ class PanneauReunion(QWidget):
         self.en_cours = _indicateur(self)
         barre.addWidget(self.en_cours)
         self.copie = BoutonScinde("copieTranscription", primaire=False, icone="copy", parent=self)
-        self.copie.definir("Copier la transcription", True, "Copier la transcription (texte brut)", True)
+        self.copie.definir("Copier la transcription", True, "Copier la transcription (texte brut)", True,
+                           LIBELLE_FLECHE_COPIE)
         self.copie.clique.connect(lambda: self.action_demandee.emit(A.COPIER_TRANSCRIPTION, None))
         self.copie.fleche_cliquee.connect(lambda: self._ouvrir_menu(self.menu_copie(), self.copie))
         barre.addWidget(self.copie)
@@ -552,6 +581,10 @@ class PanneauReunion(QWidget):
             zone.setObjectName("participantsAssocies")
             zone.setToolTip("Changer l'événement associé")
             zone.setAccessibleName("Changer l'événement associé")
+            zone.setStyleSheet(
+                f"QPushButton#participantsAssocies {{ background: transparent;"
+                f" border: 1px solid transparent; border-radius: 8px; padding: 0; }}"
+                f"QPushButton#participantsAssocies:focus {{ border-color: {C.ACCENT}; }}")
             lay = QHBoxLayout(zone)
             lay.setContentsMargins(0, 4, 6, 4)
             lay.setSpacing(6)
@@ -579,10 +612,13 @@ class PanneauReunion(QWidget):
             # feuille gère « aucun événement » et « Voir toute la journée » (§4.6).
             zone = _ZoneCliquable(self._zone_bluemind)
             zone.setObjectName("boutonAssocier")
+            zone.setAccessibleName("Associer à un événement BlueMind")
             zone.setFixedHeight(30)
             zone.setStyleSheet(
-                f"QWidget#boutonAssocier {{ background: {C.SURFACE}; border: 1px dashed {C.INK200};"
-                f" border-radius: 15px; }}")
+                f"QPushButton#boutonAssocier {{ background: {C.SURFACE}; border: 1px dashed {C.INK200};"
+                f" border-radius: 15px; padding: 0; }}"
+                f"QPushButton#boutonAssocier:hover {{ border-color: {C.ACCENT}; }}"
+                f"QPushButton#boutonAssocier:focus {{ border: 1px solid {C.ACCENT}; }}")
             lay = QHBoxLayout(zone)
             lay.setContentsMargins(10, 0, 12, 0)
             lay.setSpacing(6)
@@ -631,7 +667,11 @@ class PanneauReunion(QWidget):
         p = barre.principale
         self.principale.setVisible(p is not None)
         if p is not None:
-            self.principale.definir(p.libelle, p.actif, p.tooltip, bool(p.variantes))
+            # « Copier le CR ▾ » : la flèche choisit un FORMAT, comme celle de la
+            # transcription ; « Générer le CR ▾ » : un modèle de CR.
+            copie = p.cle in (A.COPIER_CR_RICHE, A.COPIER_CR_TEXTE, A.COPIER_CR_MARKDOWN)
+            self.principale.definir(p.libelle, p.actif, p.tooltip, bool(p.variantes),
+                                    LIBELLE_FLECHE_COPIE if copie else LIBELLE_FLECHE_VARIANTE)
         self.en_cours.setVisible(barre.en_cours is not None)
         if barre.en_cours:
             self.en_cours.setText(barre.en_cours)
@@ -651,6 +691,10 @@ class PanneauReunion(QWidget):
         self.onglet_cr.definir_disponible(d.texte_cr is not None)
         self.onglet_tr.definir_disponible(d.texte_transcription is not None)
         self.regenerer.setVisible(onglet == ONGLET_CR and d.texte_cr is not None and d.regenerer)
+        # Une seule file de jobs : grisé (pas masqué) avec la même infobulle que les
+        # autres actions qui attendent.
+        self.regenerer.setEnabled(not d.job_actif)
+        self.regenerer.setToolTip(A.TOOLTIP_JOB_ACTIF if d.job_actif else "")
         if onglet == ONGLET_CR:
             texte, fichier = d.texte_cr, d.fichier_cr
         else:
@@ -711,7 +755,7 @@ class PanneauReunion(QWidget):
             for e in self._detail.barre.menu], self)
 
     def menu_regenerer(self):
-        if self._detail is None or not self._detail.prompts:
+        if self._detail is None or not self._detail.prompts or self._detail.job_actif:
             return None
         return construire_menu([
             LigneMenu(titre or "Sans titre",
@@ -771,9 +815,15 @@ def textes_vides(d: DetailReunion, onglet: str) -> tuple[str, str]:
             return ("Le compte-rendu arrive",
                     "Mistral rédige le CR. Vous pouvez renommer ou associer la réunion pendant ce temps.")
         if d.texte_transcription is not None:
+            p = d.barre.principale
+            if p is not None and p.cle == A.GENERER_CR and p.variantes:
+                return ("Pas encore de compte-rendu",
+                        "Générez-le avec le bouton ci-dessus : le modèle par défaut est "
+                        "utilisé, la flèche permet d'en choisir un autre.")
+            # Pas de flèche (un seul modèle, pas de clé, job en cours) : ne pas en
+            # promettre une.
             return ("Pas encore de compte-rendu",
-                    "Générez-le avec le bouton ci-dessus : le modèle par défaut est utilisé, "
-                    "la flèche permet d'en choisir un autre.")
+                    "Générez-le avec le bouton « Générer le CR » ci-dessus.")
         return ("Pas encore de compte-rendu", "Transcrivez d'abord la réunion.")
     if d.etat is HistoryState.TRANSCRIPTION_EN_COURS:
         return ("Transcription en cours…",

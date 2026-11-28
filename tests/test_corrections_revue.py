@@ -18,6 +18,7 @@ from tests.test_reunion_view import (
     _reunion_en_attente,
     _selectionner,
     _selectionner_md,
+    faux_dialog_association,  # noqa: F401 — fixture
 )
 
 
@@ -61,3 +62,153 @@ def test_selection_sans_reunion_eligible_grise_le_bouton(qapp, machine, tmp_path
     assert bouton.toolTip() == TOOLTIP_AUDIO_AUCUNE
     monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *a, **k: pytest.fail("pas de dialogue"))
     bouton.click()                              # inactif : aucun effet
+
+
+# ── 2. Rappel d'enregistrement : l'action annoncée est celle qu'on aura ─────────
+
+def _demarrer_enregistrement(vue, machine, tmp_path):
+    from datetime import datetime
+
+    from debrief_meet.core.fichiers import chemin_reunion
+    from debrief_meet.core.modes import Mode
+    md = chemin_reunion(tmp_path, datetime(2026, 11, 28, 10, 0), None)
+    md.parent.mkdir(parents=True, exist_ok=True)
+    md.write_text("# Réunion\n", encoding="utf-8")
+    machine.toggle_reunion()
+    vue.definir_reunion_active(md)
+    vue.definir_etat_enregistrement(Mode.REUNION, 0)
+    return md
+
+
+def test_rappel_mode_distant_annonce_transcrire(qapp, machine, tmp_path, mode_distant):
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
+    _demarrer_enregistrement(vue, machine, tmp_path)
+    assert vue._panneau_enr.detail().action_apres == "Transcrire"
+    assert "« Transcrire »" in vue._panneau_enr.rappel_detail.text()
+
+
+def test_rappel_mode_local_live_annonce_generer_le_cr(qapp, machine, tmp_path, mode_local):
+    cfg = _config(tmp_path)
+    cfg.set("transcription_live", True)
+    vue = ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(),
+                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
+    _demarrer_enregistrement(vue, machine, tmp_path)
+    assert vue._panneau_enr.detail().action_apres == "Générer le CR"
+
+
+# ── 3. ⌘T sans clé Mistral ouvre l'assistant ─────────────────────────────────────
+
+def test_raccourci_transcrire_sans_cle_ouvre_l_assistant(qapp, machine, tmp_path, monkeypatch):
+    from tests.test_reunion_view import _raccourci_transcrire
+    md = _reunion_avec_audio(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral(dispo=False))
+    ouverts = []
+    monkeypatch.setattr(vue, "_ouvrir_assistant_mistral", lambda etape=0: ouverts.append(etape))
+    _selectionner_md(vue, md)
+    _raccourci_transcrire(vue).activated.emit()
+    assert ouverts == [0]
+
+
+# ── 4. « Régénérer… » grisé pendant un job ───────────────────────────────────────
+
+def test_regenerer_grise_pendant_un_job(qapp, machine, tmp_path):
+    from debrief_meet.ui import actions_reunion as A
+    from debrief_meet.ui.panneau_reunion import ONGLET_CR
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    chemin_cr_mistral(md).write_text("# CR", encoding="utf-8")
+    autre = _reunion_avec_audio(tmp_path, nom="2026-01-02_10-00-00")
+    cfg = _config(tmp_path)
+    cfg.set("prompts", [{"titre": "A", "contenu": "a"}, {"titre": "B", "contenu": "b"}])
+    gcr = FauxGestionnaireCRMistral(job=autre)
+    vue = ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(), gestionnaire_cr_mistral=gcr)
+    _selectionner_md(vue, md)
+    vue._panneau.choisir_onglet(ONGLET_CR)
+    lien = vue._panneau.regenerer
+    assert not lien.isHidden()
+    assert not lien.isEnabled() and lien.toolTip() == A.TOOLTIP_JOB_ACTIF
+    assert vue._panneau.menu_regenerer() is None
+    gcr._job = None                         # le job se termine
+    vue.recharger()
+    assert lien.isEnabled() and vue._panneau.menu_regenerer() is not None
+
+
+# ── 5. Flèches des boutons scindés nommées ───────────────────────────────────────
+
+def test_fleches_ont_infobulle_et_nom_accessible(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path)
+    cfg = _config(tmp_path)
+    cfg.set("prompts", [{"titre": "A", "contenu": "a"}, {"titre": "B", "contenu": "b"}])
+    vue = ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(),
+                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
+    _selectionner_md(vue, md)
+    p = vue._panneau
+    assert not p.principale.fleche.isHidden()       # « Générer le CR ▾ »
+    assert p.principale.fleche.toolTip() == "Choisir une variante"
+    assert p.principale.fleche.accessibleName() == "Choisir une variante"
+    assert p.copie.fleche.toolTip() == "Choisir le format de copie"
+    assert p.copie.fleche.accessibleName() == "Choisir le format de copie"
+    chemin_cr_mistral(md).write_text("# CR", encoding="utf-8")
+    vue.recharger()                                  # « Copier le CR ▾ »
+    assert p.principale.fleche.accessibleName() == "Choisir le format de copie"
+
+
+# ── 6. « Associer… » et participants atteignables au clavier ─────────────────────
+
+@pytest.mark.parametrize("touche", ["Return", "Enter", "Space"])
+def test_bouton_associer_au_clavier(qapp, machine, tmp_path, touche, faux_dialog_association):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QPushButton
+    from tests.test_reunion_view import _store_correspondant
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      store_bluemind=_store_correspondant(tmp_path))
+    vue.show()
+    _selectionner_md(vue, md)
+    zone = vue._panneau.findChild(QPushButton, "boutonAssocier")
+    assert zone is not None and zone.focusPolicy() & Qt.FocusPolicy.TabFocus
+    assert zone.accessibleName() == "Associer à un événement BlueMind"
+    zone.setFocus()
+    QTest.keyClick(zone, getattr(Qt.Key, f"Key_{touche}"))
+    assert len(faux_dialog_association.instances) == 1     # la feuille s'est ouverte
+
+
+# ── 8. Le texte vide de l'onglet CR ne promet une flèche que si elle existe ──────
+
+def _texte_vide_cr(vue):
+    from debrief_meet.ui.panneau_reunion import ONGLET_CR
+    vue._panneau.choisir_onglet(ONGLET_CR)
+    return vue._panneau.vide_texte.text()
+
+
+def test_texte_vide_cr_sans_fleche_ne_la_promet_pas(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path)
+    cfg = _config(tmp_path)
+    cfg.set("prompts", [{"titre": "Seul", "contenu": "a"}])
+    vue = ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(),
+                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
+    _selectionner_md(vue, md)
+    assert vue._panneau.principale.fleche.isHidden()
+    assert "flèche" not in _texte_vide_cr(vue)
+
+
+def test_texte_vide_cr_avec_fleche_la_mentionne(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path)
+    cfg = _config(tmp_path)
+    cfg.set("prompts", [{"titre": "A", "contenu": "a"}, {"titre": "B", "contenu": "b"}])
+    vue = ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(),
+                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
+    _selectionner_md(vue, md)
+    assert not vue._panneau.principale.fleche.isHidden()
+    assert "flèche" in _texte_vide_cr(vue)
+
+
+def test_texte_vide_cr_sans_cle_ne_promet_pas_de_fleche(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path)
+    cfg = _config(tmp_path)
+    cfg.set("prompts", [{"titre": "A", "contenu": "a"}, {"titre": "B", "contenu": "b"}])
+    vue = ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(),
+                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral(dispo=False))
+    _selectionner_md(vue, md)
+    assert "flèche" not in _texte_vide_cr(vue)

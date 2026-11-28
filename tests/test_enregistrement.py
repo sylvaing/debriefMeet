@@ -329,7 +329,8 @@ def test_reunion_non_associee_sans_participants_et_titre_par_defaut(qapp, tmp_pa
     detail = vue._panneau_enr.detail()
     assert detail.titre == "Réunion du 28 nov. 10:00" and not detail.associe
     assert vue._panneau_enr.zone_participants.isHidden()
-    assert vue._modele.data(vue._modele.index(0, 1)) == "Réunion en cours"
+    # Un seul libellé, liste et panneau (corrections après revue, point 7).
+    assert vue._modele.data(vue._modele.index(0, 1)) == "Réunion du 28 nov. 10:00"
 
 
 def test_arreter_du_bandeau_arrete_reellement_et_montre_la_reunion(qapp, tmp_path):

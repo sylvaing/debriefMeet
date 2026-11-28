@@ -75,8 +75,11 @@ class DetailEnregistrement:
 
 
 def rappel_sous_titre(action_apres: str) -> str:
-    return (f"À l'arrêt, la réunion rejoint la liste avec son audio. "
-            f"Le panneau proposera alors « {action_apres} ».")
+    debut = "À l'arrêt, la réunion rejoint la liste avec son audio."
+    if not action_apres:
+        return debut
+    return f"{debut} Le panneau proposera alors « {action_apres} »."
+
 
 
 class _PointRec(QWidget):
