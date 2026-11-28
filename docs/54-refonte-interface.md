@@ -959,3 +959,104 @@ l'icône dans la vraie barre de menus macOS (claire et sombre) et dans le bandea
 GNOME, le menu exporté par DBusMenu (visibilité dynamique des entrées, chrono qui
 avance menu ouvert), le clic réel sur « Installer la mise à jour » jusqu'au
 téléchargement. Tout est rendu offscreen (Fusion).
+
+### Chantier 7 — Mise à jour : badge, popover, « À la fermeture », échec, Linux, réunion (2026-11-28)
+
+**Livré** (§4.13, maquettes `Main` vue `maj` et `MajCas`) :
+- **Badge** (`ui/barre_haut.BadgeMaj`, désormais construit par la barre — la fenêtre
+  ne crée plus de `QToolButton` à elle) : « Mise à jour X » (indigo) → « Téléchargement
+  N % » → « Redémarrer pour mettre à jour » (vert) ; « Mise à jour impossible » (rouge) ;
+  « X après la réunion » (gris, **inactif**). Pastille arrondie 34 px, couleurs par
+  tokens (`ACCENT_BORDER`, `SUCCESS_BORDER` ajoutés au thème).
+- **Popover** (`ui/popover_maj.py`, nouveau) : widget **enfant** de la fenêtre (pas une
+  fenêtre), bord droit aligné sur le badge, 12 px sous lui ; refermé par un clic hors
+  de la carte, Échap, ou quand le badge disparaît (passage aux Préférences). Contenus :
+  disponible (versions, « Nouveautés », *Plus tard* / *Télécharger et installer*),
+  téléchargement (jauge + « N % — la signature est vérifiée à la fin… »), prête
+  (*À la fermeture* / *Redémarrer maintenant*), échec (*Télécharger depuis le site ↗* /
+  *Réessayer*), Linux (commande `sudo apt install ./debriefmeet_X_amd64.deb` — nom tiré
+  du manifeste — + *Ouvrir la page de téléchargement ↗*). Le dialogue de confirmation
+  « Installer la version X ? » et l'`avertir()` d'échec disparaissent.
+- **`ui/maj_actions.ControleurMaj`** : seule source de vérité de l'état affiché
+  (machine DISPONIBLE → TELECHARGEMENT → PRET, ECHEC, REUNION). `gerer_clic_maj` ouvre /
+  referme le popover ; l'entrée « Installer la mise à jour X… » du tray l'**ouvre**
+  toujours (affiche la page Réunions si la fenêtre montrait les Préférences).
+- **« À la fermeture »** : `mise_a_jour.demander(fichier, relancer=False)` ; rien ne
+  part avant le Quitter normal, puis `passer_la_main_apres_exec()` (extrait de
+  `__main__`, même règle « après `app.exec()` ») lance l'installeur.
+  **« Redémarrer maintenant »** : `demander(fichier)` + `app.quit()` (comportement de
+  docs/53), refusé avec une note dans la carte si un traitement tourne.
+- **Rien ne s'installe sans choix** : la fin du téléchargement ne pose plus
+  `demander()` ni ne quitte l'app (`VerificateurMaj.fichier_pret()`), elle fait passer
+  le badge au vert. Une version plus récente qui arrive pendant « prête » périme le
+  fichier et **annule** un « À la fermeture » déjà posé (`mise_a_jour.annuler_demande`).
+- **Pendant une réunion** : badge inactif « X après la réunion », carte refermée, état
+  restauré à l'arrêt ; un téléchargement déjà parti garde sa jauge. Notification
+  différée (`_maj_en_attente`) inchangée.
+- Défaut **préexistant** corrigé en passant : un clic sur un badge posé depuis la config
+  (vérification préalable) dont la vérification **échouait** laissait le badge figé sur
+  « Téléchargement 0 % » — `_sur_verification_echouee` relaie maintenant aussi
+  `telechargement_echoue`.
+- `scripts/rendu_refonte.py --chantier 7` : 8 états (plein écran + gros plan) dans
+  `.maquette-refonte/rendus/chantier-7/`.
+
+**Tests** : dans ce worktree (sans helper Swift ni audio canonique, d'où les 2 échecs
+d'environnement des deux côtés) **1974 passed → 2000 passed**, 12 skipped, 6 deselected,
+base mesurée sur `b387d2b`. `tests/test_maj_ui.py` réécrit côté badge/clic (38 tests) :
+libellé, activité et **couleur rendue** du badge par état ; popover ancré (géométrie
+réelle, widget non-fenêtre), bascule, clic dehors / dedans, Échap ; effet de chaque
+bouton (Plus tard, Télécharger, notes, Réessayer, site, page de téléchargement,
+Redémarrer maintenant → `app.quit` + demande avec relance, refus si occupé avec note) ;
+**« À la fermeture » → ni quit ni lancement, puis Quitter du tray + retour d'`exec()`
+⇒ `appliquer()` réel lance `/bin/sh installer.sh` sans `open "$APP"`** ; sans choix,
+le Quitter n'installe rien ; nouvelle version ⇒ demande annulée ; Linux ; hors Linux non
+inscriptible ; réunion en cours (3 états d'origine + jauge conservée) ; `brancher` de
+bout en bout ; entrée du tray. `test_verificateur_maj.py` : fin de téléchargement sans
+demande, échec de la vérification préalable relayé, fichier périmé par une nouvelle
+version. `test_mise_a_jour.py` : scripts Windows/macOS sans relance, `appliquer()`
+transmet le choix, `annuler_demande`. Régression simulée vérifiée sur « À la
+fermeture » (quitter tout de suite / ne rien demander : les tests d'effet échouent).
+
+**Décisions prises à revoir** :
+- **« À la fermeture » ne relance pas l'app** après l'installation (Windows : setup sans
+  `/AUTOUPDATE=1`, donc sans l'entrée `[Run]` ; macOS : script sans `open "$APP"`) —
+  l'utilisateur vient de quitter. Le texte de la carte « va se fermer puis se relancer »
+  reste celui de la maquette et décrit *Redémarrer maintenant* ; une note « Elle sera
+  installée quand vous quitterez debriefMeet. » s'affiche une fois le choix fait.
+  ⚠️ Couvre aussi la fermeture de session : l'installeur part pendant la déconnexion
+  (non mesuré ; Windows `/SILENT` affiche une fenêtre de progression).
+- **Téléchargement prêt sans choix** (carte refermée par un clic ailleurs) : rien au
+  Quitter ; au lancement suivant le badge repart de « Mise à jour X » et **retélécharge**
+  (le fichier est dans le cache mais n'est pas réutilisé). Prudent (jamais d'installation
+  sans geste explicite, docs/53 §1), à revoir si gênant.
+- Le téléchargement reste **refusé pendant un travail** (`est_occupe`, garde de docs/53) :
+  il ne ferme plus l'app, on pourrait l'autoriser pendant un job — gardé pour ne pas
+  ajouter de charge réseau/GIL pendant un enregistrement (docs/48 §8.4). Une note le
+  dit dans la carte.
+- **Notes de version** : le manifeste de docs/53 ne porte que `notes_url`, pas le texte.
+  Le bloc « Nouveautés » contient un lien « Voir les notes de version ↗ » au lieu du
+  texte de la maquette. Porter les notes demanderait un champ signé dans le manifeste
+  (CI + `generer_manifeste.py`), hors de ce chantier.
+- macOS avec `/Applications` non inscriptible et exécution depuis les sources : même
+  carte que Linux sans la commande `apt` (« installez la nouvelle version depuis la page
+  de téléchargement »).
+
+**Écarts à la maquette** (rendus comparés à `Main` vue `maj` et `MajCas`) :
+- Carte de **360 px** au lieu de 340 : à 340, « À la fermeture » + « Redémarrer
+  maintenant » étaient rognés en IBM Plex rendu par Qt (constaté au rendu).
+- Linux : les deux boutons ne tiennent pas sur une ligne ; ils passent chacun sur la
+  leur, alignés à droite (équivalent du `flex-wrap` de la maquette). La commande est un
+  champ en lecture seule qui **défile** (maquette : `overflow-x: auto`) et se copie.
+- Icône du badge « après la réunion » : `clock-counter-clockwise` (Phosphor disponible)
+  au lieu de l'horloge simple de la maquette.
+- « Nouveautés » : lien au lieu du texte des notes (cf. ci-dessus). Bouton
+  *À la fermeture* grisé une fois choisi + note (absent de la maquette).
+
+**Blocages / non fait** : rien de bloquant. **Non vérifié** : le handoff réel au Quitter
+sur un vrai bundle (testé avec `appliquer()` réel et `Popen` espionné, plateforme macOS
+simulée) ; le setup Windows sans `/AUTOUPDATE=1` (le `.iss` n'est pas touché — il ne
+relance que sous `EstMiseAJourAuto`, lu mais non rejoué sur la VM) ; le rendu natif
+(macOS/Windows/GNOME) du popover et de son ombre — tout est rendu offscreen (Fusion).
+Fichiers partagés touchés a minima : `ui/fenetre_principale.py` (création du badge
+retirée, `definir_maj_disponible`/`definir_maj_progression` supprimés au profit du
+contrôleur) et `ui/theme.py` (2 tokens).
