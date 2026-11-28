@@ -16,8 +16,11 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import QThread, QTimer, Qt, Slot
+from PySide6.QtCore import QEvent, QObject, QThread, QTimer, Qt, Slot
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
+    QComboBox,
     QHBoxLayout,
     QListWidget,
     QListWidgetItem,
@@ -50,6 +53,18 @@ _DELAI_AUTOSAVE_MS = 400  # débounce des champs texte (titre/contenu prompt, le
 # Largeur maximale du contenu d'une section (maquette : `max-width: 760px`, marges
 # 28 × 40 px) — au-delà, les lignes « libellé + champ » deviennent illisibles.
 _LARGEUR_CONTENU = 760
+
+
+class GardeMolette(QObject):
+    """Filtre d'événements : une molette sur un champ NON focalisé est ignorée par le
+    champ et remonte au parent (la zone de défilement de la page) — `ignore()` +
+    `True` laisse `QApplication::notify` la propager."""
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 — override Qt
+        if event.type() == QEvent.Type.Wheel and not obj.hasFocus():
+            event.ignore()
+            return True
+        return False
 
 
 class PreferencesView(SectionGeneral, SectionTranscription, SectionComptesRendus,
@@ -87,7 +102,13 @@ class PreferencesView(SectionGeneral, SectionTranscription, SectionComptesRendus
         self._timer_autosave.setSingleShot(True)
         self._timer_autosave.setInterval(_DELAI_AUTOSAVE_MS)
         self._timer_autosave.timeout.connect(self._config.sauvegarder)
+        # Une écriture différée (prompts, lexique : 400 ms après la dernière frappe)
+        # encore en attente au Quitter serait perdue — le timer meurt avec l'app.
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self.ecrire_en_attente)
 
+        self._garde_molette = GardeMolette(self)
         self._construire_ui()
 
     # ── Slots des signaux émis depuis un autre thread ─────────────────────────
@@ -126,6 +147,13 @@ class PreferencesView(SectionGeneral, SectionTranscription, SectionComptesRendus
         """Persiste immédiatement une valeur (autosave)."""
         self._config.set(cle, valeur)
         self._config.sauvegarder()
+
+    @Slot()
+    def ecrire_en_attente(self) -> None:
+        """Écrit tout de suite une sauvegarde différée encore en attente."""
+        if self._timer_autosave.isActive():
+            self._timer_autosave.stop()
+            self._config.sauvegarder()
 
     def _definir_differe(self, cle: str, valeur) -> None:
         """Comme `_definir`, mais débounce l'écriture disque (champs texte tapés au clavier)."""
@@ -200,6 +228,13 @@ class PreferencesView(SectionGeneral, SectionTranscription, SectionComptesRendus
         lay.addWidget(contenu, 1)
         lay.addStretch(0)
         scroll.setWidget(hote)
+        # La molette fait défiler la PAGE, jamais une liste déroulante survolée en
+        # passant : sans ça, la langue, la durée max, le délai de rappel — et surtout
+        # le modèle Whisper en local (téléchargement de ~3 Go) — changeaient pendant le
+        # défilement. Un champ ne prend la molette qu'une fois focalisé (clic, Tab).
+        for champ in contenu.findChildren(QComboBox) + contenu.findChildren(QAbstractSpinBox):
+            champ.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            champ.installEventFilter(self._garde_molette)
         # Fond blanc posé sur le VIEWPORT seul (piège Fusion/Linux de docs/50 : sur le
         # QScrollArea la feuille de style bascule aussi la barre de défilement, et une
         # palette est écrasée par le `QWidget {…}` global du thème).

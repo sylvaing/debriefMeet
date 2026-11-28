@@ -342,8 +342,9 @@ def test_changer_modele_avec_moteur_declenche_le_dialogue(qapp, tmp_path, qtbot)
 # ── Journalisation ───────────────────────────────────────────────────────────
 
 def test_journal_detaille_active_le_journal_et_le_debug(qapp, tmp_path, monkeypatch):
-    """Une case pour deux clés : cocher active aussi `logs_actifs` (sinon la case ne
-    produirait rien sur macOS, où le journal est éteint par défaut)."""
+    """La case ne pilote que `logs_debug` ; le journal est toujours actif, garanti au
+    point d'usage (`actifs=True`) sans réécrire `logs_actifs` (corrections après
+    revue, point 18)."""
     appels = []
     monkeypatch.setattr("debrief_meet.ui.preferences.diagnostic.configurer_logs",
                         lambda **k: appels.append(k))
@@ -355,7 +356,7 @@ def test_journal_detaille_active_le_journal_et_le_debug(qapp, tmp_path, monkeypa
     vue._check_debug.setChecked(True)
     relu = Config(chemin=tmp_path / "config.json")
     relu.charger()
-    assert relu.get("logs_actifs") is True and relu.get("logs_debug") is True
+    assert relu.get("logs_debug") is True
     assert appels[-1] == {"actifs": True, "debug": True}
 
 
@@ -375,12 +376,13 @@ def test_decocher_le_journal_detaille_ne_coupe_jamais_le_journal(qapp, tmp_path,
     assert appels[-1] == {"actifs": True, "debug": False}
 
 
-def test_journal_detaille_decoche_si_journal_eteint(qapp, tmp_path):
-    """`logs_debug` vrai mais journal éteint : rien n'est écrit, la case ne ment pas."""
+def test_journal_detaille_suit_logs_debug_meme_si_logs_actifs_faux(qapp, tmp_path):
+    """`logs_actifs` n'est plus lu : le journal est toujours écrit (point 18), la case
+    reflète le seul niveau de détail."""
     cfg = _config(tmp_path)
     cfg.set("logs_actifs", False)
     cfg.set("logs_debug", True)
-    assert not PreferencesView(cfg)._check_debug.isChecked()
+    assert PreferencesView(cfg)._check_debug.isChecked()
 
 
 # ── BlueMind (docs/40 §4) ────────────────────────────────────────────────────

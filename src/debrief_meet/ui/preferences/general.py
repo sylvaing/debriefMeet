@@ -4,6 +4,7 @@ Mises à jour. Reprend les anciennes sections Général, Dossiers et Raccourcis.
 from __future__ import annotations
 
 import logging
+import sys
 from pathlib import Path
 
 from PySide6.QtGui import QFont, QKeySequence
@@ -21,7 +22,7 @@ from debrief_meet import __version__
 from debrief_meet.core import raccourcis as raccourcis_core
 from debrief_meet.core.raccourcis import libelle_modificateurs
 from debrief_meet.ui import dialogues
-from debrief_meet.ui.preferences.commun import bouton, groupe, ligne, note
+from debrief_meet.ui.preferences.commun import LARGEUR_LIBELLE_GENERAL, bouton, groupe, ligne, note
 from debrief_meet.ui.theme import C, MONO
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,16 @@ LANGUES = [
 ]
 
 _MODIFICATEURS_SUFFISANTS = {"Ctrl", "Alt", "Meta"}
+
+
+TEXTE_RACCOURCI_INDISPONIBLE = ("Non disponible sous Linux : démarrez une réunion depuis "
+                                "la fenêtre ou l'icône de la barre.")
+
+
+def raccourcis_globaux_disponibles() -> bool:
+    """Raccourcis globaux pris en charge par l'OS courant (macOS, Windows) ; sous
+    Linux, l'adaptateur est un `RaccourcisStub` (docs/49 L2, portail XDG à venir)."""
+    return not sys.platform.startswith("linux")
 
 
 def _a_modificateur_suffisant(texte_portable: str) -> bool:
@@ -85,12 +96,24 @@ class SectionGeneral:
         # de la Dictée et du Journal, docs/54 §5) — dict : les tests et le câblage en
         # dérivent sans table à resynchroniser.
         self._edits_raccourcis: dict[str, QKeySequenceEdit] = {}
+        disponibles = raccourcis_globaux_disponibles()
         for cle, _defaut, nom in raccourcis_core.ACTIONS:
             edit = self._creer_edit_raccourci(cle, nom)
             self._edits_raccourcis[cle] = edit
-            aide = note("Vide = désactivé. Fonctionne même fenêtre fermée.", 12)
-            aide.setMinimumWidth(300)
-            lg.addLayout(ligne("Raccourci « Démarrer une réunion »", edit, aide, etirer=False))
+            lg.addLayout(ligne("Raccourci « Démarrer une réunion »", edit, etirer=False))
+            # L'aide passe SOUS le champ (la maquette la laisse revenir à la ligne) :
+            # à droite, avec une largeur minimale, elle était rognée (« …fenêtre ferm »).
+            if disponibles:
+                aide = note("Vide = désactivé. Fonctionne même fenêtre fermée.", 12)
+            else:
+                # Linux v1 : pas de raccourcis globaux (Wayland, docs/49) — un champ actif
+                # promettrait un raccourci qui ne fera rien.
+                edit.setEnabled(False)
+                aide = note(TEXTE_RACCOURCI_INDISPONIBLE, 12)
+            aide.setContentsMargins(LARGEUR_LIBELLE_GENERAL + 12, 0, 0, 0)
+            self._aides_raccourcis = getattr(self, "_aides_raccourcis", {})
+            self._aides_raccourcis[cle] = aide
+            lg.addWidget(aide)
         lay.addWidget(g)
 
         # ── Stockage ──

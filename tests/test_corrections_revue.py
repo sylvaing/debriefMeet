@@ -617,3 +617,194 @@ def test_retour_d_un_assistant_de_bienvenue_pendant_le_test_l_abandonne(qapp, tm
     dlg.reject()                                  # Échap = Retour à l'accueil
     corps._sur_succes("sk-tardive")
     assert not _relire(tmp_path).get("mistral_cle_api")
+    # Le corps retiré est en `deleteLater` : le détruire ICI, tant que la carte vit,
+    # plutôt que dans la boucle imbriquée d'un test suivant (segfault constaté).
+    del corps
+    from PySide6.QtCore import QCoreApplication, QEvent
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+# ═══ Préférences (revue du 2026-11-28, points 18 à 26) ═══════════════════════════
+
+def _prefs(tmp_path, **kw):
+    from debrief_meet.core.config import Config
+    from debrief_meet.ui.preferences_view import PreferencesView
+    return PreferencesView(Config(chemin=tmp_path / "config.json"), **kw)
+
+
+# ── 18. Journal toujours écrit ───────────────────────────────────────────────────
+
+def test_journal_actif_au_demarrage_meme_si_logs_actifs_faux(tmp_path):
+    from debrief_meet import __main__ as principal
+    from debrief_meet.core.config import Config
+    cfg = Config(chemin=tmp_path / "config.json")
+    cfg.set("logs_actifs", False)                 # défaut macOS hérité
+    cfg.set("logs_debug", False)
+    assert principal.options_logs(cfg) == {"actifs": True, "debug": False}
+    cfg.set("logs_debug", True)
+    assert principal.options_logs(cfg)["debug"] is True
+
+
+def test_case_journal_detaille_ne_pilote_que_le_niveau(qapp, tmp_path, monkeypatch):
+    from debrief_meet.ui.preferences import diagnostic
+    appels = []
+    monkeypatch.setattr(diagnostic, "configurer_logs", lambda **k: appels.append(k))
+    vue = _prefs(tmp_path)
+    vue._config.set("logs_actifs", False)
+    vue._check_debug.setChecked(True)
+    vue._check_debug.setChecked(False)
+    assert appels == [{"actifs": True, "debug": True}, {"actifs": True, "debug": False}]
+
+
+# ── 19. La molette ne change pas un champ survolé pendant le défilement ──────────
+
+def _molette(widget):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication
+    centre = QPointF(widget.rect().center())
+    ev = QWheelEvent(centre, QPointF(widget.mapToGlobal(widget.rect().center())), QPoint(0, 0),
+                     QPoint(0, -120), Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                     Qt.ScrollPhase.NoScrollPhase, False)
+    QApplication.sendEvent(widget, ev)
+
+
+def test_molette_sans_focus_ne_change_ni_combo_ni_spinbox(qapp, tmp_path):
+    from PySide6.QtCore import Qt
+    vue = _prefs(tmp_path)
+    vue.show()
+    for champ in (vue._combo_langue, vue._spin_bm_avance):
+        champ.setEnabled(True)
+        avant = champ.currentIndex() if hasattr(champ, "currentIndex") else champ.value()
+        _molette(champ)
+        apres = champ.currentIndex() if hasattr(champ, "currentIndex") else champ.value()
+        assert apres == avant, champ
+        assert champ.focusPolicy() == Qt.FocusPolicy.StrongFocus
+    assert vue._combo_modele.focusPolicy() == Qt.FocusPolicy.StrongFocus
+
+
+def test_molette_avec_focus_change_le_champ(qapp, tmp_path):
+    vue = _prefs(tmp_path)
+    vue.show()
+    vue._combo_langue.setFocus()
+    qapp.processEvents()
+    if not vue._combo_langue.hasFocus():
+        pytest.skip("focus indisponible sur cette plateforme offscreen")
+    avant = vue._combo_langue.currentIndex()
+    _molette(vue._combo_langue)
+    assert vue._combo_langue.currentIndex() != avant
+
+
+# ── 20-21. Aide du raccourci lisible ; Linux sans raccourcis globaux ─────────────
+
+def test_aide_du_raccourci_sous_le_champ_et_entiere(qapp, tmp_path, monkeypatch):
+    from debrief_meet.ui.preferences import general
+    monkeypatch.setattr(general, "raccourcis_globaux_disponibles", lambda: True)
+    vue = _prefs(tmp_path)
+    vue.resize(1100, 800)
+    vue.show()
+    qapp.processEvents()
+    aide = next(iter(vue._aides_raccourcis.values()))
+    edit = next(iter(vue._edits_raccourcis.values()))
+    assert aide.text() == "Vide = désactivé. Fonctionne même fenêtre fermée."
+    assert aide.mapTo(vue, aide.rect().topLeft()).y() > edit.mapTo(vue, edit.rect().topLeft()).y()
+    assert aide.minimumWidth() == 0
+    # Le texte tient dans la largeur reçue (pas de rognage « …fenêtre ferm »).
+    marges = aide.contentsMargins()
+    assert aide.fontMetrics().horizontalAdvance(aide.text()) <= aide.width() - marges.left()
+
+
+def test_raccourci_non_disponible_sous_linux(qapp, tmp_path, monkeypatch):
+    from debrief_meet.ui.preferences import general
+    monkeypatch.setattr(general, "raccourcis_globaux_disponibles", lambda: False)
+    vue = _prefs(tmp_path)
+    edit = next(iter(vue._edits_raccourcis.values()))
+    aide = next(iter(vue._aides_raccourcis.values()))
+    assert not edit.isEnabled()
+    assert aide.text() == general.TEXTE_RACCOURCI_INDISPONIBLE
+
+
+# ── 22. « Tester » inactif pendant un test ──────────────────────────────────────
+
+def test_tester_bluemind_inactif_jusqu_au_verdict(qapp, tmp_path, monkeypatch):
+    from debrief_meet.ui.preferences import bluemind
+    lances = []
+
+    class _Testeur(bluemind.TesteurConnexionBlueMind):
+        def executer(self):
+            lances.append(1)                          # aucun réseau, aucun verdict
+
+    monkeypatch.setattr(bluemind, "TesteurConnexionBlueMind", _Testeur)
+    vue = _prefs(tmp_path)
+    vue._edit_bm_url.setText("https://bm.exemple.com/api")
+    vue._edit_bm_email.setText("a@b.fr")
+    vue._edit_bm_token.setText("k")
+    vue._btn_test_bm.click()
+    assert not vue._btn_test_bm.isEnabled()
+    vue._sur_test_bluemind_echec("refus")
+    assert vue._btn_test_bm.isEnabled()
+    vue._thread_test_bm.quit()
+    vue._thread_test_bm.wait(2000)
+
+
+def test_tester_mistral_inactif_jusqu_au_verdict(qapp, tmp_path, monkeypatch):
+    from debrief_meet.ui import remote_ia_view
+    from debrief_meet.ui.remote_ia_view import CompteMistral
+
+    class _Testeur(remote_ia_view.TesteurConnexionMistral):
+        def executer(self):
+            pass
+
+    monkeypatch.setattr(remote_ia_view, "TesteurConnexionMistral", _Testeur)
+    from debrief_meet.core.config import Config
+    vue = CompteMistral(Config(chemin=tmp_path / "config.json"))
+    vue._edit_cle.setText("sk")
+    vue._btn_tester.click()
+    assert not vue._btn_tester.isEnabled()
+    vue._sur_test_reussi("ok")
+    assert vue._btn_tester.isEnabled()
+    vue._thread_test.quit()
+    vue._thread_test.wait(2000)
+
+
+# ── 23. Placeholder du serveur BlueMind ──────────────────────────────────────────
+
+def test_placeholder_serveur_sans_api(qapp, tmp_path):
+    assert _prefs(tmp_path)._edit_bm_url.placeholderText() == "https://bm.exemple.com"
+
+
+# ── 24. « Quelles réunions » grisées sans rappel ─────────────────────────────────
+
+def test_quelles_reunions_grisees_sans_rappel(qapp, tmp_path):
+    vue = _prefs(tmp_path)
+    vue._check_bm_notif.setChecked(True)
+    cases = (vue._check_bm_solo, vue._check_bm_refuses, vue._check_bm_journee)
+    assert all(c.isEnabled() for c in cases)
+    vue._check_bm_notif.setChecked(False)
+    assert not any(c.isEnabled() for c in cases)
+
+
+# ── 25. Sauvegarde différée écrite au Quitter ────────────────────────────────────
+
+def test_sauvegarde_differee_ecrite_au_quitter(qapp, tmp_path):
+    vue = _prefs(tmp_path)
+    vue._definir_differe("lexique_corrections", [{"entendu": "a", "ecrire": "b"}])
+    assert vue._timer_autosave.isActive()
+    qapp.aboutToQuit.emit()                       # l'app quitte avant les 400 ms
+    assert _relire(tmp_path).get("lexique_corrections") == [{"entendu": "a", "ecrire": "b"}]
+
+
+# ── 26. « Vider » le journal demande confirmation ────────────────────────────────
+
+def test_vider_le_journal_demande_confirmation(qapp, tmp_path, monkeypatch):
+    from debrief_meet.ui import dialogues
+    journal = tmp_path / "debriefmeet.log"
+    journal.write_text("ligne", encoding="utf-8")
+    vue = _prefs(tmp_path)
+    reponses = [False]
+    monkeypatch.setattr(dialogues, "confirmer", lambda *a, **k: reponses[0])
+    vue._vider_log(journal)
+    assert journal.read_text(encoding="utf-8") == "ligne"      # Annuler : intact
+    reponses[0] = True
+    vue._vider_log(journal)
+    assert journal.read_text(encoding="utf-8") == ""

@@ -159,7 +159,10 @@ class CompteMistral(QWidget):
         if not cle:
             self._afficher_statut("Clé API requise.", C.INK600)
             return
+        if self._thread_test is not None and self._thread_test.isRunning():
+            return
         self._afficher_statut("Connexion en cours…", C.INK600)
+        self._btn_tester.setEnabled(False)          # jusqu'au verdict
 
         self._thread_test = QThread()
         self._testeur = TesteurConnexionMistral(self._config.get("mistral_base_url"), cle)
@@ -175,8 +178,10 @@ class CompteMistral(QWidget):
 
     @Slot(str)
     def _sur_test_reussi(self, message: str) -> None:
+        self._btn_tester.setEnabled(True)
         self._afficher_statut(message, C.SUCCESS_INK, succes=True)
 
     @Slot(str)
     def _sur_test_echec(self, message: str) -> None:
+        self._btn_tester.setEnabled(True)
         self._afficher_statut(f"Échec : {message}", C.DANGER)

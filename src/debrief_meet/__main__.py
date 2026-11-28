@@ -212,11 +212,12 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     # construction gatée (fabrique, orchestrateurs, raccourcis, fenêtre, tray).
     mode_transcription.initialiser(config)
 
-    # Logs
-    configurer_logs(
-        actifs=config.get("logs_actifs"),
-        debug=config.get("logs_debug"),
-    )
+    # Logs — garantie posée ICI, au point d'usage (règle de docs/45) : le journal est
+    # toujours écrit, quelle que soit la valeur héritée de `logs_actifs` (faux par
+    # défaut sur macOS, et sa case a disparu des Préférences, docs/54 §4.11) — sinon
+    # l'export du diagnostic part sans aucun journal. « Journal détaillé » ne pilote
+    # plus que le niveau (`logs_debug`).
+    configurer_logs(**options_logs(config))
     installer_traces_crash()
     logger = logging.getLogger("debrief_meet")
 
@@ -459,6 +460,11 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     code = app.exec()
     passer_la_main_apres_exec()
     sys.exit(code)
+
+
+def options_logs(config) -> dict:
+    """Paramètres de `configurer_logs` au démarrage : journal toujours actif."""
+    return {"actifs": True, "debug": bool(config.get("logs_debug"))}
 
 
 def passer_la_main_apres_exec() -> str:

@@ -2,10 +2,11 @@
 Journal détaillé, Ouvrir / Vider le journal, Resynchroniser le calendrier BlueMind.
 
 Deux réglages fusionnés en un (« Journalisation » + « Logs détaillés ») : la case
-« Journal détaillé » pilote `logs_debug`. `logs_actifs` n'a plus de case ; il garde
-sa valeur et n'est **jamais mis à faux** par l'interface — cocher le journal détaillé
-l'active (sans quoi la case ne produirait rien), décocher ne touche qu'au niveau de
-détail. Décision prudente de docs/54 §8, à revoir (journal §10, chantier 4).
+« Journal détaillé » ne pilote que `logs_debug`. Le journal lui-même est TOUJOURS
+écrit — garantie posée au point d'usage (`__main__.options_logs`, et ici à chaque
+bascule) : `logs_actifs`, faux par défaut sur macOS et sans case, n'est plus lu ;
+sans quoi l'export du diagnostic partait sans aucun journal (corrections après revue,
+point 18).
 
 « Exporter les logs (.zip) » a disparu : c'était déjà l'export du diagnostic (même
 helper que l'item du tray), qui contient les journaux, secrets masqués.
@@ -48,8 +49,7 @@ class SectionDiagnostic:
         chemin = chemin_log()
         g, lg = groupe("Journaux")
         self._check_debug = QCheckBox("Journal détaillé (debug)")
-        self._check_debug.setChecked(
-            bool(self._config.get("logs_actifs")) and bool(self._config.get("logs_debug")))
+        self._check_debug.setChecked(bool(self._config.get("logs_debug")))
         self._check_debug.toggled.connect(self._sur_journal_detaille)
         lg.addWidget(self._check_debug)
         btn_ouvrir = bouton("Ouvrir le journal")
@@ -83,11 +83,9 @@ class SectionDiagnostic:
         exporter_et_informer(self)
 
     def _sur_journal_detaille(self, coche: bool) -> None:
-        if coche:
-            self._config.set("logs_actifs", True)
         self._config.set("logs_debug", coche)
         self._config.sauvegarder()
-        configurer_logs(actifs=bool(self._config.get("logs_actifs")), debug=coche)
+        configurer_logs(actifs=True, debug=coche)
 
     def _ouvrir_log(self, chemin: Path) -> None:
         if not chemin.exists():
@@ -104,8 +102,15 @@ class SectionDiagnostic:
             subprocess.Popen(["xdg-open", str(chemin)])
 
     def _vider_log(self, chemin: Path) -> None:
-        if chemin.exists():
-            chemin.write_text("", encoding="utf-8")
+        if not chemin.exists():
+            return
+        if not dialogues.confirmer(
+                self, titre="Vider le journal ?",
+                description="Son contenu sera effacé définitivement : un diagnostic exporté "
+                "ensuite ne contiendra plus ce qui s'est passé jusqu'ici.",
+                label_action="Vider", icone="trash"):
+            return
+        chemin.write_text("", encoding="utf-8")
 
     def _reinitialiser_sync_bluemind(self) -> None:
         confirme = dialogues.confirmer(

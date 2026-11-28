@@ -3,8 +3,10 @@ clé, Tester) + « Avancé » replié (certificat TLS), Rappel avant une réunio
 « Quelles réunions » replié).
 
 « Réinitialiser la synchronisation » a rejoint Préférences › Diagnostic sous le nom
-« Resynchroniser le calendrier BlueMind ». Le lien « M'aider à me connecter » attend
-l'assistant BlueMind (chantier 9 de docs/54) : il est construit mais **masqué**.
+« Resynchroniser le calendrier BlueMind ». Le lien « M'aider à me connecter » ouvre
+l'assistant BlueMind (docs/54 §4.15) ; après un échec de « Tester », il devient
+« Reprendre avec l'assistant » et reprend à l'étape de connexion. « Tester » est
+inactif tant qu'un test est en cours.
 """
 from __future__ import annotations
 
@@ -55,7 +57,8 @@ class SectionBlueMind:
         lg.addLayout(entete)
 
         self._edit_bm_url = QLineEdit(self._config.get("bluemind_url"))
-        self._edit_bm_url.setPlaceholderText("https://bm.exemple.com/api")
+        # L'adresse du webmail suffit : « /api » est ajouté par le client (docs/54 §4.15).
+        self._edit_bm_url.setPlaceholderText("https://bm.exemple.com")
         self._edit_bm_url.setToolTip(
             "Serveur vide = interco désactivée : aucun bouton, aucune requête réseau, "
             "aucun message ailleurs dans l'app. La synchronisation du calendrier se "
@@ -137,7 +140,10 @@ class SectionBlueMind:
         return page
 
     def _sur_rappel_toggle(self, coche: bool, ecrire: bool = True) -> None:
+        # Sans rappel, ni le délai ni le choix des réunions n'ont d'effet : tout grisé.
         self._spin_bm_avance.setEnabled(coche)
+        for case in (self._check_bm_solo, self._check_bm_refuses, self._check_bm_journee):
+            case.setEnabled(coche)
         if ecrire:
             self._definir("bluemind_notif_reunions", coche)
 
@@ -177,7 +183,12 @@ class SectionBlueMind:
             self._statut_bm("Serveur, email et clé API sont requis.", C.INK600)
             return
 
+        if self._thread_test_bm is not None and self._thread_test_bm.isRunning():
+            return
         self._statut_bm("Connexion en cours…", C.INK600)
+        # Un seul test à la fois : un second clic lançait un 2ᵉ thread dont le verdict
+        # pouvait écraser celui du premier.
+        self._btn_test_bm.setEnabled(False)
         self._thread_test_bm = QThread()
         self._testeur_bm = TesteurConnexionBlueMind(
             url, token, email, bool(self._check_bm_tls.isChecked()))
@@ -192,11 +203,13 @@ class SectionBlueMind:
         self._thread_test_bm.start()
 
     def _sur_test_bluemind_reussi(self, nom_affiche: str, email: str) -> None:
+        self._btn_test_bm.setEnabled(True)
         self._statut_bm(f"✓ Connecté : {nom_affiche} <{email}>", C.SUCCESS_INK)
         if self._bluemind_declencher_sync is not None:
             self._bluemind_declencher_sync()
 
     def _sur_test_bluemind_echec(self, message: str) -> None:
+        self._btn_test_bm.setEnabled(True)
         self._statut_bm(f"Échec : {message}", C.DANGER)
         self._etape_assistant_bm = ETAPE_CONNEXION
         self._lien_assistant_bm.setText("Reprendre avec l'assistant")
