@@ -36,6 +36,13 @@ def date_longue(dt: datetime | None) -> str:
     return f"{_JOURS[dt.weekday()]} {dt.day} {_MOIS[dt.month - 1]} {dt.year}, {dt:%H:%M}"
 
 
+def jour_long(dt: datetime | None) -> str:
+    """« jeudi 26 novembre » — le jour cité par la feuille d'association."""
+    if dt is None:
+        return "—"
+    return f"{_JOURS[dt.weekday()]} {dt.day} {_MOIS[dt.month - 1]}"
+
+
 def titre_par_defaut(dt: datetime | None) -> str:
     """« Réunion du 26 nov. 14:00 » — titre affiché tant qu'aucun n'a été saisi."""
     if dt is None:

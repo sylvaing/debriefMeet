@@ -202,7 +202,14 @@ class CarteFlottante(QDialog):
     #: Hauteur en deçà de laquelle on cesse de comprimer (fenêtre minuscule).
     HAUTEUR_PLANCHER = 220
 
-    def __init__(self, parent: QWidget | None, *, largeur_carte: int = 380) -> None:
+    #: Marge au-dessus d'une carte alignée en haut (`en_haut=True`).
+    MARGE_HAUT = 32
+
+    def __init__(self, parent: QWidget | None, *, largeur_carte: int = 380,
+                 en_haut: bool = False) -> None:
+        """`en_haut` : carte collée sous le haut de la fenêtre au lieu d'être centrée —
+        pour une feuille dont la hauteur change en cours de vie (attente → liste) et
+        qui sauterait sinon à chaque changement (feuille d'association, docs/54 §4.6)."""
         hote = parent.window() if parent is not None else None
         super().__init__(hote)
         self._hote = hote
@@ -240,8 +247,13 @@ class CarteFlottante(QDialog):
         self.corps.setSpacing(18)
 
         grille = QGridLayout(self)
-        grille.setContentsMargins(0, 0, 0, 0)
-        grille.addWidget(self._carte, 0, 0, Qt.AlignmentFlag.AlignCenter)
+        if en_haut and hote is not None:
+            grille.setContentsMargins(0, self.MARGE_HAUT, 0, 0)
+            grille.addWidget(self._carte, 0, 0,
+                             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        else:
+            grille.setContentsMargins(0, 0, 0, 0)
+            grille.addWidget(self._carte, 0, 0, Qt.AlignmentFlag.AlignCenter)
 
     # ── Débordement ─────────────────────────────────────────────────────────────
 

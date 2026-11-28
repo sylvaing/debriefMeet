@@ -60,7 +60,6 @@ from debrief_meet.core.modes import MachineEtats, Mode
 from debrief_meet.platform.interfaces import PressePapiers
 from debrief_meet.ui import actions_reunion as A
 from debrief_meet.ui import dialogues
-from debrief_meet.ui.attente_sync_bluemind import attendre_sync
 from debrief_meet.ui.capture_model import JOB_CR_MISTRAL, CaptureModel
 from debrief_meet.ui.dates_fr import date_longue
 from debrief_meet.ui.gestionnaire_diarization import GestionnaireDiarization
@@ -432,7 +431,7 @@ class ReunionView(QWidget):
             asso = bluemind_association.lire(chemin)
             if asso is not None:
                 participants = tuple(i.nom for i in asso.invites if i.coche and i.nom)
-        elif self._store_bluemind is not None:
+        elif self._bluemind_configure():
             correspondances = len(self._evenements_correspondants_pour(chemin))
         actif = self._config.get("prompt_actif") or 0
         prompts = self._prompts_exploitables()
@@ -643,18 +642,22 @@ class ReunionView(QWidget):
     # ── Interco BlueMind (docs/40 §6) ─────────────────────────────────────────
 
     def _sur_association_demandee(self) -> None:
-        """« Associer à un événement… » ou clic sur les participants pour changer :
-        la feuille d'association EXISTANTE (sa refonte est le chantier 5)."""
+        """« Associer à un événement BlueMind » sous le titre, ou clic sur les
+        participants pour changer d'événement (docs/54 §4.6, porte 2). La feuille
+        gère elle-même l'attente de la resynchro et le cas « aucun événement »."""
         chemin = self._chemin_panneau()
-        if chemin is None or self._store_bluemind is None:
+        if chemin is None or not self._bluemind_configure():
             return
-        evenements = self._evenements_correspondants_pour(chemin)
-        if not evenements:
-            dialogues.avertir(self, titre="Associer à un événement",
-                              description="Aucun événement de votre agenda BlueMind ne "
-                              "correspond à l'horaire de cette réunion.", icone="calendar-plus")
-            return
-        self._associer_bluemind(chemin, evenements)
+        self._associer_bluemind(chemin)
+
+    def _bluemind_configure(self) -> bool:
+        """L'interco est-elle utilisable ? La réplique est construite par `__main__`
+        **même sans compte BlueMind** : c'est la configuration de la synchro (lue en
+        direct, elle suit les Préférences) qui décide. Sans synchro fournie (tests,
+        rendus), la seule présence de la réplique fait foi."""
+        if self._store_bluemind is None:
+            return False
+        return self._synchro_bluemind is None or bool(self._synchro_bluemind.configuree())
 
     # ── BlueMind : correspondances et feuille d'association ─────────────────────
 
@@ -673,13 +676,23 @@ class ReunionView(QWidget):
         candidats = self._store_bluemind.evenements_dans_plage(debut_ms, fin_ms)
         return evenements_correspondants(candidats, debut, duree_reunion(chemin))
 
-    def _associer_bluemind(self, chemin: Path, evenements) -> None:
+    def _ouvrir_feuille_association(self, chemin: Path, *, contexte_cr: bool):
+        """Construit et exécute la feuille d'association ; rend le dialogue fermé.
+        Import tardif : les tests substituent la classe dans son module."""
         from debrief_meet.ui.bluemind_association import DialogAssociationBluemind
-        dlg = DialogAssociationBluemind(chemin, evenements, self)
-        if dlg.exec() == dlg.DialogCode.Accepted:
+        dlg = DialogAssociationBluemind(chemin, self._store_bluemind, self,
+                                        synchro=self._synchro_bluemind, contexte_cr=contexte_cr)
+        code = dlg.exec()
+        return dlg, code
+
+    def _associer_bluemind(self, chemin: Path) -> None:
+        dlg, code = self._ouvrir_feuille_association(chemin, contexte_cr=False)
+        if code == dlg.DialogCode.Accepted:
             # Le dossier a pu être renommé (titre appliqué, docs/43 §6.1) — recharger
             # avant de re-sélectionner, sinon la ligne visée n'existe pas encore.
             self.selectionner_reunion(dlg.chemin_md)
+        else:
+            self.recharger()            # la resynchro a pu changer les correspondances
 
     # ── Interco BlueMind — F2 (docs/40 §7) ──────────────────────────────────────
 
@@ -869,33 +882,29 @@ class ReunionView(QWidget):
     # ── CR Mistral (déléguée au gestionnaire persistant, docs/42) ───────────────
 
     def _proposer_association_avant_cr(self, chemin: Path) -> Path | None:
-        """Propose l'association BlueMind **avant** l'envoi (docs/40 §6, docs/42) : le
-        sidecar fournit au CR le sujet, la date et les participants, et les noms d'invités
-        servent de `context_bias` à Voxtral — un CR n'étant pas régénéré, c'est le seul
-        moment où l'utilisateur peut encore enrichir le contexte.
+        """Propose l'association BlueMind **avant** l'envoi (docs/40 §6, docs/42 §4.1,
+        docs/54 §4.6 porte 3) : le sidecar fournit au CR le sujet, la date et les
+        participants, et les noms d'invités servent de `context_bias` à Voxtral — un CR
+        n'étant pas régénéré, c'est le seul moment où l'utilisateur peut encore enrichir
+        le contexte.
+
+        La feuille force une resynchro (attente intégrée : la détection ne doit pas
+        manquer un événement créé depuis la dernière synchro) puis propose l'événement
+        qui chevauche, ou le message « aucun événement » avec « Générer sans associer ».
 
         Retourne le chemin sur lequel lancer le job (**celui d'après renommage** si le
         titre de l'événement a été appliqué), ou None si l'utilisateur renonce au CR.
-        No-op transparent si BlueMind n'est pas configuré, si la réunion est déjà associée
-        ou si aucun événement ne correspond."""
-        if self._store_bluemind is None or bluemind_association.existe(chemin):
+        No-op transparent si BlueMind n'est pas configuré ou si la réunion est déjà
+        associée."""
+        if not self._bluemind_configure() or bluemind_association.existe(chemin):
             return chemin
-
-        # Resync forcée : la détection ne doit pas manquer un événement créé depuis la
-        # dernière synchro (les autres déclencheurs sont tous « au fil de l'eau »).
-        if attendre_sync(self._synchro_bluemind, self):
-            self.recharger()                  # la colonne calendrier suit la réplique
-
-        evenements = self._evenements_correspondants_pour(chemin)
-        if not evenements:
-            return chemin
-
-        from debrief_meet.ui.bluemind_association import DialogAssociationBluemind
-        dlg = DialogAssociationBluemind(chemin, evenements, self, contexte_cr=True)
-        if dlg.exec() != dlg.DialogCode.Accepted:
+        dlg, code = self._ouvrir_feuille_association(chemin, contexte_cr=True)
+        if code != dlg.DialogCode.Accepted:
+            self.recharger()
             return None                               # « Annuler » : ni association, ni CR
         if dlg.association_ignoree:
-            return chemin                             # « Sans association » : CR quand même
+            self.recharger()
+            return chemin                             # « Générer sans associer »
         # Le dossier a pu être renommé (titre appliqué, docs/43 §6.1) : le job doit porter
         # sur le nouveau chemin, sinon il travaillerait sur un dossier disparu.
         nouveau = dlg.chemin_md

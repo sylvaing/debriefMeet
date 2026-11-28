@@ -56,6 +56,8 @@ class C:  # ----- Couleurs (hex) -----
     # gris = SUNKEN + BORDER + INK700.
     WARN_BG = "#FFF8E6"; WARN_BORDER = "#F5D58A"; WARN_INK = "#5C3B00"
     DANGER_INK = "#7A271A"            # texte d'un bandeau rouge (plus sombre que DANGER)
+    # Feuille d'association (docs/54 §4.6) : fond de l'événement choisi (bordé ACCENT).
+    CHOIX_BG = "#F5F7FF"
     # Icône tray par état d'activité
     TRAY_IDLE = "#3D4351"        # contour monochrome — barre CLAIRE (macOS/Windows)
     # Barre SOMBRE (GNOME : le bandeau supérieur est noir y compris en thème clair,

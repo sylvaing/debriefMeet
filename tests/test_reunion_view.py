@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QItemSelectionModel, QObject, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QLabel, QWidget
 from scipy.io import wavfile
 
 from debrief_meet.core.config import Config
@@ -638,9 +638,10 @@ class FauxDialogAssociation:
     issue = "associer"
     nouveau_chemin = None            # chemin renvoyé après « associer » (renommage simulé)
 
-    def __init__(self, chemin_md, evenements, parent=None, contexte_cr=False):
+    def __init__(self, chemin_md, store, parent=None, *, synchro=None, contexte_cr=False):
         self.chemin_md_initial = chemin_md
-        self.evenements = evenements
+        self.store = store
+        self.synchro = synchro
         self.contexte_cr = contexte_cr
         FauxDialogAssociation.instances.append(self)
 
@@ -695,16 +696,39 @@ def test_cr_sans_store_bluemind_ne_propose_rien(qapp, machine, tmp_path, faux_di
     assert g.lances == [md]
 
 
-def test_cr_sans_correspondance_ne_propose_rien(qapp, machine, tmp_path, faux_dialog_association):
+def test_cr_sans_correspondance_propose_quand_meme_la_feuille(qapp, machine, tmp_path,
+                                                             faux_dialog_association):
+    """docs/54 §4.6 : sans événement correspondant, la feuille s'ouvre quand même — elle
+    affiche « Aucun événement à cette heure-là » avec « Voir toute la journée » et
+    « Générer sans associer » (c'est elle qui sait, après la resynchro)."""
     from datetime import datetime
     md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
     loin = datetime(2026, 6, 1, 10, 0)
     store = _store_avec_evenement(
         tmp_path, int(loin.timestamp() * 1000), int(loin.timestamp() * 1000) + 1800_000)
+    faux_dialog_association.issue = "ignorer"            # « Générer sans associer »
     vue, g = _vue_cr_avec_bluemind(tmp_path, machine, store=store)
+    vue._generer_cr_mistral(md)
+    assert len(faux_dialog_association.instances) == 1
+    assert faux_dialog_association.instances[0].contexte_cr is True
+    assert g.lances == [md]
+
+
+def test_cr_bluemind_non_configure_ne_propose_rien(qapp, machine, tmp_path,
+                                                   faux_dialog_association):
+    """En vrai, `__main__` construit la réplique même sans compte BlueMind : c'est la
+    configuration de la synchro qui décide, sinon chaque CR passerait par la feuille."""
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    vue, g = _vue_cr_avec_bluemind(tmp_path, machine, store=_store_correspondant(tmp_path),
+                                   synchro=_FausseSynchroNonConfiguree())
     vue._generer_cr_mistral(md)
     assert faux_dialog_association.instances == []
     assert g.lances == [md]
+
+
+class _FausseSynchroNonConfiguree:
+    def configuree(self):
+        return False
 
 
 def test_cr_deja_associee_ne_propose_rien(qapp, machine, tmp_path, faux_dialog_association):
@@ -725,7 +749,7 @@ def test_cr_propose_lassociation_si_correspondance(qapp, machine, tmp_path, faux
     assert len(faux_dialog_association.instances) == 1
     dlg = faux_dialog_association.instances[0]
     assert dlg.contexte_cr is True                 # variante à 3 boutons
-    assert [e.uid for e in dlg.evenements] == ["evt-1"]
+    assert dlg.store is vue._store_bluemind
     assert g.lances == [md]
 
 
@@ -820,18 +844,21 @@ def test_cr_reentrance_bloquee_pendant_la_proposition(qapp, machine, tmp_path, m
     assert g.lances == [md]                       # un seul lancement
 
 
-def test_cr_force_une_sync_avant_la_detection(qapp, machine, tmp_path, monkeypatch,
-                                              faux_dialog_association):
-    """La détection ne doit pas manquer un événement créé depuis la dernière synchro."""
+def test_cr_la_feuille_recoit_la_synchro(qapp, machine, tmp_path, faux_dialog_association):
+    """La resynchro forcée (attente intégrée) est faite par la feuille : elle doit
+    recevoir la synchro de la vue."""
     md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    synchro = _FausseSynchroConfiguree()
     vue, g = _vue_cr_avec_bluemind(tmp_path, machine, store=_store_correspondant(tmp_path),
-                                   synchro=object())
-    appels = []
-    monkeypatch.setattr(rv_module, "attendre_sync",
-                        lambda synchro, parent: (appels.append(synchro), True)[1])
+                                   synchro=synchro)
     vue._generer_cr_mistral(md)
-    assert len(appels) == 1
+    assert faux_dialog_association.instances[0].synchro is synchro
     assert g.lances == [md]
+
+
+class _FausseSynchroConfiguree:
+    def configuree(self):
+        return True
 
 
 def test_pas_de_sync_si_reunion_deja_associee(qapp, machine, tmp_path, monkeypatch,
@@ -842,12 +869,9 @@ def test_pas_de_sync_si_reunion_deja_associee(qapp, machine, tmp_path, monkeypat
     ecrire(md, Association(event_uid="e1", cal_uid="cal", titre="T",
                            debut="2026-01-01T10:00:00", invites=[]))
     vue, g = _vue_cr_avec_bluemind(tmp_path, machine, store=_store_correspondant(tmp_path),
-                                   synchro=object())
-    appels = []
-    monkeypatch.setattr(rv_module, "attendre_sync",
-                        lambda synchro, parent: (appels.append(synchro), True)[1])
+                                   synchro=_FausseSynchroConfiguree())
     vue._generer_cr_mistral(md)
-    assert appels == []
+    assert faux_dialog_association.instances == []      # ni feuille, ni attente
     assert g.lances == [md]
 
 
@@ -1676,7 +1700,61 @@ def test_clic_sur_le_bouton_associer_ouvre_la_feuille(qapp, machine, tmp_path,
     assert len(faux_dialog_association.instances) == 1
 
 
-def test_associee_participants_coches_dans_l_en_tete(qapp, machine, tmp_path, monkeypatch):
+def test_bouton_associer_visible_meme_sans_correspondance(qapp, machine, tmp_path,
+                                                        faux_dialog_association):
+    """docs/54 §4.6 porte 2 : « Associer… » apparaît dès que BlueMind est configuré, même
+    à 0 correspondance (sans « · 0 correspond »), et ouvre la feuille qui gère
+    « aucun événement »."""
+    from datetime import datetime
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    loin = datetime(2026, 6, 1, 10, 0)
+    store = _store_avec_evenement(
+        tmp_path, int(loin.timestamp() * 1000), int(loin.timestamp() * 1000) + 1800_000)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      store_bluemind=store, synchro_bluemind=_FausseSynchroConfiguree())
+    _selectionner_md(vue, md)
+    assert vue._panneau.detail().correspondances == 0
+    zone = vue._panneau.findChild(QWidget, "boutonAssocier")
+    assert zone is not None and not vue._panneau._zone_bluemind.isHidden()
+    assert zone.findChild(QLabel, "compteCorrespondances") is None
+    QTest.mouseClick(zone, Qt.MouseButton.LeftButton, pos=QPoint(5, 5))
+    assert len(faux_dialog_association.instances) == 1
+    assert faux_dialog_association.instances[0].contexte_cr is False
+
+
+def test_bouton_associer_masque_si_bluemind_non_configure(qapp, machine, tmp_path):
+    """La réplique existe toujours en vrai (`__main__`) : sans compte, pas de bouton."""
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      store_bluemind=_store_correspondant(tmp_path),
+                      synchro_bluemind=_FausseSynchroNonConfiguree())
+    _selectionner_md(vue, md)
+    assert vue._panneau.detail().correspondances is None
+    assert vue._panneau._zone_bluemind.isHidden()
+
+
+def test_associer_depuis_le_panneau_suit_le_dossier_renomme(qapp, machine, tmp_path, monkeypatch,
+                                                           faux_dialog_association):
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      store_bluemind=_store_correspondant(tmp_path))
+    _selectionner_md(vue, md)
+    nouveau_dossier = tmp_path / "2026-01-01_10-00-00_Point-projet-X"
+
+    def exec_qui_renomme(dlg):
+        md.parent.rename(nouveau_dossier)
+        return dlg.DialogCode.Accepted
+
+    faux_dialog_association.nouveau_chemin = nouveau_dossier / "transcription.md"
+    monkeypatch.setattr(faux_dialog_association, "exec", exec_qui_renomme)
+    vue._panneau.association_demandee.emit()
+    assert vue._chemin_panneau() == nouveau_dossier / "transcription.md"
+
+
+def test_associee_participants_coches_dans_l_en_tete(qapp, machine, tmp_path, monkeypatch,
+                                                    faux_dialog_association):
     from debrief_meet.core.bluemind.association import Association, InviteAssocie, ecrire
     md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
     ecrire(md, Association(
@@ -1690,12 +1768,13 @@ def test_associee_participants_coches_dans_l_en_tete(qapp, machine, tmp_path, mo
     _selectionner_md(vue, md)
     detail = vue._panneau.detail()
     assert detail.associe and detail.participants == ("Jean Dupont",)
-    # Changer d'événement sans aucun événement correspondant : message, pas de feuille vide.
-    avertis = []
+    # Changer d'événement (clic sur les participants) : la feuille s'ouvre même sans
+    # événement correspondant — c'est elle qui affiche « aucun événement » (§4.6).
     monkeypatch.setattr(rv_module.dialogues, "avertir",
-                        lambda *_a, **k: avertis.append(k.get("description", "")))
+                        lambda *_a, **_k: pytest.fail("plus d'avertir : la feuille s'en charge"))
     vue._panneau.association_demandee.emit()
-    assert any("aucun événement" in d.lower() for d in avertis)
+    assert len(faux_dialog_association.instances) == 1
+    assert faux_dialog_association.instances[0].contexte_cr is False
 
 
 def test_sidecar_illisible_associee_sans_participants(qapp, machine, tmp_path):
@@ -1855,3 +1934,74 @@ def test_f2_sans_effet_sur_une_selection_multiple(qapp, machine, tmp_path):
     _selectionner(vue, 0, 1)
     vue._renommer_selection()
     assert not vue._panneau.renommage_en_cours()
+
+
+# ── Flux CR avec la VRAIE feuille d'association (docs/54 §4.6, porte 3) ─────────
+
+def _piloter_feuille(vue, action):
+    """Programme `action(feuille)` dès que la feuille est ouverte (sa boucle imbriquée
+    bloque `_generer_cr_mistral`), avec un filet qui la ferme si l'action échoue —
+    sinon le test resterait suspendu au lieu d'échouer."""
+    from PySide6.QtCore import QTimer
+    from debrief_meet.ui.bluemind_association import DialogAssociationBluemind
+    vu = []
+
+    def agir():
+        feuille = vue.findChild(DialogAssociationBluemind)
+        if feuille is not None and feuille.isVisible():
+            vu.append(feuille.page)
+            action(feuille)
+
+    def filet():
+        feuille = vue.findChild(DialogAssociationBluemind)
+        if feuille is not None and feuille.isVisible():
+            feuille.reject()
+
+    QTimer.singleShot(0, agir)
+    QTimer.singleShot(3000, filet)
+    return vu
+
+
+def test_flux_cr_reel_associer_et_generer(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    vue, g = _vue_cr_avec_bluemind(tmp_path, machine, store=_store_correspondant(tmp_path))
+    vue.show()
+
+    def associer(feuille):
+        assert feuille.titre.text() == "Associer avant de générer le CR ?"
+        feuille.check_renommer.setChecked(True)
+        feuille.bouton_associer.click()
+
+    pages = _piloter_feuille(vue, associer)
+    vue._generer_cr_mistral(md)
+    nouveau = tmp_path / "2026-01-01_10-00-00_Point-projet-X" / "transcription.md"
+    assert pages == ["liste"]
+    assert g.lances == [nouveau]                  # le job porte sur le dossier renommé
+    from debrief_meet.core.bluemind import association as bm_asso
+    assert bm_asso.lire(nouveau).event_uid == "evt-1"
+    assert vue._chemin_panneau() == nouveau
+
+
+def test_flux_cr_reel_generer_sans_associer(qapp, machine, tmp_path):
+    from datetime import datetime
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    loin = datetime(2026, 6, 1, 10, 0)
+    store = _store_avec_evenement(
+        tmp_path, int(loin.timestamp() * 1000), int(loin.timestamp() * 1000) + 1800_000)
+    vue, g = _vue_cr_avec_bluemind(tmp_path, machine, store=store)
+    vue.show()
+    pages = _piloter_feuille(vue, lambda f: f.bouton_sans.click())
+    vue._generer_cr_mistral(md)
+    assert pages == ["vide"]                      # « Aucun événement… »
+    assert g.lances == [md]
+    from debrief_meet.core.bluemind import association as bm_asso
+    assert bm_asso.lire(md) is None
+
+
+def test_flux_cr_reel_annuler_ne_lance_rien(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    vue, g = _vue_cr_avec_bluemind(tmp_path, machine, store=_store_correspondant(tmp_path))
+    vue.show()
+    _piloter_feuille(vue, lambda f: f.bouton_annuler.click())
+    vue._generer_cr_mistral(md)
+    assert g.lances == []

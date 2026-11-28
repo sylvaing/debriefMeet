@@ -574,7 +574,9 @@ class PanneauReunion(QWidget):
             lay.addWidget(modifier)
             zone.clique.connect(self.association_demandee)
             self._lay_bluemind.addWidget(zone)
-        elif detail.correspondances:
+        elif detail.correspondances is not None:
+            # Visible dès que BlueMind est configuré, même à 0 correspondance : la
+            # feuille gère « aucun événement » et « Voir toute la journée » (§4.6).
             zone = _ZoneCliquable(self._zone_bluemind)
             zone.setObjectName("boutonAssocier")
             zone.setFixedHeight(30)
@@ -591,9 +593,11 @@ class PanneauReunion(QWidget):
             texte.setStyleSheet(f"color: {C.ACCENT_INK}; font-size: 13px; border: none;")
             lay.addWidget(texte)
             n = detail.correspondances
-            compte = QLabel(f"· {n} correspond" + ("ent" if n > 1 else ""), zone)
-            compte.setStyleSheet(f"color: {C.INK600}; font-size: 12px; border: none;")
-            lay.addWidget(compte)
+            if n:
+                compte = QLabel(f"· {n} correspond" + ("ent" if n > 1 else ""), zone)
+                compte.setObjectName("compteCorrespondances")
+                compte.setStyleSheet(f"color: {C.INK600}; font-size: 12px; border: none;")
+                lay.addWidget(compte)
             zone.clique.connect(self.association_demandee)
             self._lay_bluemind.addWidget(zone)
         else:

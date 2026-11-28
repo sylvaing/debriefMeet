@@ -433,10 +433,117 @@ def _rendre_chantier_3(sortie: Path, racine: Path) -> list[Path]:
     return rendus
 
 
+# ── Chantier 5 : feuille d'association BlueMind ─────────────────────────────────
+
+def _store_c5(racine: Path):
+    """Les 3 événements de la maquette le 26 nov. (« Démo portail » chevauche la réunion
+    de 14:00) + un seul événement le 25 nov., à 17:00, loin de la réunion de 10:15."""
+    from debrief_meet.core.bluemind.store import Evenement, StoreCalendrier
+
+    def evt(uid, titre, debut, minutes, organisateur, invites):
+        ms = int(debut.timestamp() * 1000)
+        return Evenement(uid=uid, cal_uid="cal", debut_ms=ms, fin_ms=ms + minutes * 60_000,
+                         journee_entiere=False, titre=titre, lieu="",
+                         organisateur={"nom": organisateur, "email": ""},
+                         invites=[{"nom": n, "email": "", "part_status": st} for n, st in invites])
+
+    store = StoreCalendrier(racine / "bm-c5.sqlite3")
+    store.upsert_evenements([
+        evt("evt-demo", "Démo portail — prospect", datetime(2026, 11, 26, 14, 0), 60, "Moi",
+            [("Dario", "Accepted"), ("Camille", "Accepted"), ("Jordan", "Tentative"),
+             ("Sasha", "Declined"), ("Lou", "NeedsAction")]),
+        evt("evt-av", "Point avant-vente", datetime(2026, 11, 26, 12, 30), 30, "Moi",
+            [("Bastien", "Accepted")]),
+        evt("evt-dej", "Déjeuner partenaires", datetime(2026, 11, 26, 12, 0), 90, "Cyril",
+            [("Moi", "Accepted"), ("Alix", "Accepted")]),
+        evt("evt-25", "Point marketing", datetime(2026, 11, 25, 17, 0), 45, "Alix",
+            [("Moi", "Accepted"), ("Bastien", "NeedsAction")]),
+    ])
+    return store
+
+
+def _rendre_chantier_5(sortie: Path, racine: Path) -> list[Path]:
+    """Feuille d'association (docs/54 §4.6) dans la fenêtre 1280×800 : attente de la
+    resynchro, liste à 3 événements (un qui chevauche) hors CR puis avant CR, « aucun
+    événement » avant CR, après « Voir toute la journée », et le bouton « Associer… »
+    du panneau à 0 correspondance."""
+    from datetime import date
+
+    from PySide6.QtCore import QObject, Signal
+
+    from debrief_meet.core import mode_transcription
+    from debrief_meet.core.modes import MachineEtats
+    from debrief_meet.ui.bluemind_association import DialogAssociationBluemind
+    from debrief_meet.ui.fenetre_principale import FenetrePrincipale
+
+    class _SynchroSansFin(QObject):
+        terminee = Signal(int)
+        echouee = Signal(str)
+
+        def configuree(self): return True
+        def en_cours(self): return True
+        def synchroniser_si_necessaire(self): return False
+
+    rendus: list[Path] = []
+    app = QApplication.instance()
+    dossier = racine / "c5" / "reunions"
+    chemins = _peupler_c2(dossier)
+    cfg = _config_demo(racine / "c5", mode_transcription.DISTANT)
+    cfg.set("dossier_reunions", str(dossier))
+    mode_transcription.initialiser(cfg)
+    store = _store_c5(racine / "c5")
+    fen = FenetrePrincipale(MachineEtats(), cfg, gestionnaire=_faux_diar(),
+                            bluemind_store=store, gestionnaire_cr_mistral=_faux_mistral())
+    vue = fen._reunion_view
+    vue._modele.definir_aujourdhui(date(2026, 11, 28))
+    vue.recharger()
+    fen.resize(1280, 800)
+
+    def capture(nom):
+        app.processEvents()
+        chemin = sortie / f"{nom}.png"
+        fen.grab().save(str(chemin))
+        rendus.append(chemin)
+
+    def selectionner(chemin):
+        vue._selectionner_lignes([vue._modele.ligne_pour_chemin(chemin)])
+
+    def feuille(md, nom, contexte_cr=False, synchro=None, avant=None):
+        selectionner(md)
+        dlg = DialogAssociationBluemind(md, store, fen, synchro=synchro, contexte_cr=contexte_cr)
+        dlg.show()
+        # La fenêtre de rendu n'est jamais montrée : `showEvent` ne part pas, on démarre
+        # la feuille à la main (même chemin que l'affichage réel).
+        dlg.setGeometry(fen.rect())
+        dlg._ajuster_hauteur_carte(fen.height())
+        dlg.demarrer()
+        if avant is not None:
+            avant(dlg)
+        capture(nom)
+        dlg.done(0)
+        app.processEvents()
+
+    reunion_26, reunion_25 = chemins[1], chemins[2]
+    selectionner(reunion_25)
+    capture("60_panneau_associer_sans_correspondance")
+    selectionner(reunion_26)
+    capture("61_panneau_associer_1_correspond")
+    feuille(reunion_26, "62_feuille_attente", synchro=_SynchroSansFin())
+    feuille(reunion_26, "63_feuille_3_evenements")
+    feuille(reunion_26, "64_feuille_avant_cr", contexte_cr=True)
+    feuille(reunion_25, "65_feuille_aucun_evenement_avant_cr", contexte_cr=True)
+    feuille(reunion_25, "66_feuille_aucun_evenement", contexte_cr=False)
+    feuille(reunion_25, "67_feuille_toute_la_journee", contexte_cr=True,
+            avant=lambda d: d.voir_toute_la_journee())
+    fen._recording_controller._timer.stop()
+    return rendus
+
+
 CHANTIERS = {
     "1": _rendre_chantier_1,
     "2": _rendre_chantier_2,
     "3": _rendre_chantier_3,
+    "5": _rendre_chantier_5,
 }
 
 
