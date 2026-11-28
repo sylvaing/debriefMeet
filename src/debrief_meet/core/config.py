@@ -15,7 +15,7 @@ from debrief_meet.core import prompts as _prompts
 
 logger = logging.getLogger(__name__)
 
-VERSION_COURANTE = 6
+VERSION_COURANTE = 7
 
 # `sys.platform` est un test stdlib, autorisé dans `core/` (la règle d'or interdit les
 # *modules* OS-spécifiques, pas la détection d'OS) — docs/31 §3.1.
@@ -43,7 +43,7 @@ MODELE_CR_DEFAUT = MODELES_CR[0]
 _DEFAUTS: dict[str, Any] = {
     "version": VERSION_COURANTE,
     # Mode de transcription (docs/45) : "distant" (Opus + Mistral/Voxtral, défaut) ou
-    # "local" (Whisper embarqué + Dictée/Journal + diarization). Lu une fois au
+    # "local" (Whisper embarqué + diarization). Lu une fois au
     # démarrage par core/mode_transcription.initialiser() — changer de mode propose
     # un redémarrage.
     "mode_transcription": "distant",
@@ -56,7 +56,6 @@ _DEFAUTS: dict[str, Any] = {
     "langue": None,
     "micro_index": None,
     "dossier_reunions": str(Path.home() / "Documents" / "debriefMeet" / "reunions"),
-    "dossier_journal": str(Path.home() / "Documents" / "debriefMeet" / "journal"),
     "intervalle_reunion": 30,
     "transcription_live": True,
     "aec_actif": True,
@@ -75,11 +74,9 @@ _DEFAUTS: dict[str, Any] = {
     "logs_actifs": _LOGS_PAR_DEFAUT,
     "logs_debug": _LOGS_PAR_DEFAUT,
     "notifications": True,
-    # Défauts Windows Ctrl+Alt+D/R/J (décision D3) — Meta = touche Windows, réservée par
+    # Défaut Windows Ctrl+Alt+R (décision D3) — Meta = touche Windows, réservée par
     # l'OS pour beaucoup de combos, on ne la met pas dans les défauts Windows.
-    "raccourci_dictee": "Ctrl+Alt+D" if _WINDOWS else "Meta+Alt+Ctrl+D",
     "raccourci_reunion": "Ctrl+Alt+R" if _WINDOWS else "Meta+Alt+Ctrl+R",
-    "raccourci_journal": "Ctrl+Alt+J" if _WINDOWS else "Meta+Alt+Ctrl+J",
     # Sélection du backend de transcription Windows (docs/34 §1.4) — "auto" en v1
     # retombe toujours sur faster-whisper CPU ; valeurs futures : "openvino"/"directml"/
     # "vulkan" une fois le rapport spike docs/18 disponible.
@@ -181,6 +178,8 @@ class Config:
             self._migrer_v5_modele_cr_medium(donnees)
         if version < 6:
             self._migrer_v6_modele_cr_ministral(donnees)
+        if version < 7:
+            self._migrer_v7_retrait_dictee_journal(donnees)
         donnees["version"] = VERSION_COURANTE
         return True
 
@@ -284,3 +283,21 @@ class Config:
         vérifie."""
         if donnees.get("mistral_modele_cr") not in MODELES_CR:
             donnees["mistral_modele_cr"] = MODELE_CR_DEFAUT
+
+    #: Clés de la Dictée et du Journal, retirés de l'app (docs/54 §5).
+    CLES_RETIREES_V7 = ("dossier_journal", "raccourci_dictee", "raccourci_journal")
+
+    @staticmethod
+    def _migrer_v7_retrait_dictee_journal(donnees: dict[str, Any]) -> None:
+        """v7 : retire les clés de la Dictée et du Journal, supprimés (docs/54 §5).
+
+        Retirer ces clés de `_DEFAUTS` suffirait à les ignorer en mémoire (`charger`
+        ne recopie que les clés connues), mais pas à les effacer du fichier : c'est le
+        rôle de cette migration, suivie de la resauvegarde commune (comme la v2).
+
+        ⚠️ **Ne touche JAMAIS au dossier du journal sur le disque** : seules les clés
+        disparaissent du `config.json`. Les fichiers `AAAA-MM-JJ.md` de l'utilisateur
+        restent où ils sont — c'est son contenu, l'app ne le supprime pas.
+        """
+        for cle in Config.CLES_RETIREES_V7:
+            donnees.pop(cle, None)

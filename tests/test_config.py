@@ -57,7 +57,7 @@ class TestDefauts:
 
 
 class TestDefautsWindows:
-    """docs/31 §3.1 : logs DEBUG on + raccourcis Ctrl+Alt+D/R/J par défaut sur Windows
+    """docs/31 §3.1 : logs DEBUG on + raccourci Ctrl+Alt+R par défaut sur Windows
     uniquement — les défauts dépendent de `sys.platform` au chargement du module."""
 
     def _recharger_avec_platform(self, monkeypatch, plateforme: str):
@@ -73,9 +73,7 @@ class TestDefautsWindows:
             config_module = self._recharger_avec_platform(monkeypatch, "win32")
             assert config_module._DEFAUTS["logs_actifs"] is True
             assert config_module._DEFAUTS["logs_debug"] is True
-            assert config_module._DEFAUTS["raccourci_dictee"] == "Ctrl+Alt+D"
             assert config_module._DEFAUTS["raccourci_reunion"] == "Ctrl+Alt+R"
-            assert config_module._DEFAUTS["raccourci_journal"] == "Ctrl+Alt+J"
         finally:
             self._recharger_avec_platform(monkeypatch, original)
 
@@ -85,7 +83,7 @@ class TestDefautsWindows:
             config_module = self._recharger_avec_platform(monkeypatch, "darwin")
             assert config_module._DEFAUTS["logs_actifs"] is False
             assert config_module._DEFAUTS["logs_debug"] is False
-            assert config_module._DEFAUTS["raccourci_dictee"] == "Meta+Alt+Ctrl+D"
+            assert config_module._DEFAUTS["raccourci_reunion"] == "Meta+Alt+Ctrl+R"
         finally:
             self._recharger_avec_platform(monkeypatch, original)
 
@@ -390,6 +388,66 @@ class TestMigrationV4RetraitPromptPipedrive:
         cfg = Config(chemin=chemin)
         cfg.charger()
         assert [p["titre"] for p in cfg.get("prompts")] == [prompts_mod.CR_PIPEDRIVE_TITRE]
+        assert chemin.read_text(encoding="utf-8") == contenu_initial
+
+
+class TestMigrationV7RetraitDicteeJournal:
+    """v6 → v7 : Dictée et Journal retirés (docs/54 §5) — leurs 3 clés quittent le
+    `config.json`, et le dossier du journal sur le disque n'est JAMAIS touché."""
+
+    @staticmethod
+    def _v6(dossier_journal) -> dict:
+        return {"version": 6, "dossier_journal": str(dossier_journal),
+                "raccourci_dictee": "Ctrl+Alt+X", "raccourci_journal": "Ctrl+Alt+Y",
+                "raccourci_reunion": "Ctrl+Alt+Z", "langue": "fr"}
+
+    def test_cles_retirees_du_fichier_et_resauvegarde(self, tmp_path):
+        chemin = tmp_path / "config.json"
+        chemin.write_text(json.dumps(self._v6(tmp_path / "journal")), encoding="utf-8")
+        Config(chemin=chemin).charger()
+        sur_disque = json.loads(chemin.read_text(encoding="utf-8"))
+        assert sur_disque["version"] == VERSION_COURANTE == 7
+        for cle in ("dossier_journal", "raccourci_dictee", "raccourci_journal"):
+            assert cle not in sur_disque, cle
+        # Le reste de la config est conservé tel quel, raccourci réunion compris.
+        assert sur_disque["raccourci_reunion"] == "Ctrl+Alt+Z"
+        assert sur_disque["langue"] == "fr"
+
+    def test_cles_retirees_des_defauts(self):
+        for cle in ("dossier_journal", "raccourci_dictee", "raccourci_journal"):
+            assert cle not in _DEFAUTS, cle
+
+    def test_une_cle_retiree_est_refusee_en_ecriture(self, config_tmp):
+        with pytest.raises(KeyError):
+            config_tmp.set("dossier_journal", "/tmp/x")
+
+    def test_dossier_journal_sur_disque_jamais_touche(self, tmp_path):
+        """Les fichiers `AAAA-MM-JJ.md` sont le contenu de l'utilisateur : la
+        migration retire la clé, pas le dossier ni ce qu'il contient."""
+        dossier = tmp_path / "Documents" / "journal"
+        dossier.mkdir(parents=True)
+        entree = dossier / "2026-11-20.md"
+        entree.write_text("# Activités — 2026-11-20\n\n## 09:00\n\nNote.\n", encoding="utf-8")
+        avant = entree.read_bytes()
+        chemin = tmp_path / "config.json"
+        chemin.write_text(json.dumps(self._v6(dossier)), encoding="utf-8")
+
+        Config(chemin=chemin).charger()
+
+        assert entree.read_bytes() == avant
+        assert sorted(p.name for p in dossier.iterdir()) == ["2026-11-20.md"]
+
+    def test_v7_seule_sans_les_cles_sans_crash(self):
+        donnees = {"version": 6}
+        Config._migrer_v7_retrait_dictee_journal(donnees)
+        assert donnees == {"version": 6}
+
+    def test_config_deja_en_v7_non_reecrite(self, tmp_path):
+        chemin = tmp_path / "config.json"
+        chemin.write_text(json.dumps({"version": VERSION_COURANTE, "langue": "fr"}),
+                          encoding="utf-8")
+        contenu_initial = chemin.read_text(encoding="utf-8")
+        Config(chemin=chemin).charger()
         assert chemin.read_text(encoding="utf-8") == contenu_initial
 
 

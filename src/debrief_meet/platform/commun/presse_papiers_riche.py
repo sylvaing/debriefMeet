@@ -15,8 +15,7 @@ chacune à sa cible.
 que du texte brut, il ne peut pas porter de flavor HTML.
 
 Appels depuis le thread principal Qt uniquement — comme le reste du presse-papiers.
-Les 4 sites de copie de l'app sont sur ce thread (les vues, et la dictée via un slot
-en connexion queued).
+Les sites de copie de l'app sont sur ce thread (les vues).
 """
 from __future__ import annotations
 

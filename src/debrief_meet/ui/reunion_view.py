@@ -4,7 +4,8 @@ une ligne « en cours » insérée en tête pendant l'enregistrement.
 
 Porte la logique métier réunion de l'ancienne `HistoryView` (v1, disparue) —
 actions, diarization déléguée au gestionnaire persistant, rafraîchissement
-live. La partie Journal vit désormais dans `journal_view.py`.
+live. (La partie Journal, longtemps dans `journal_view.py`, a été retirée avec la
+Dictée — docs/54 §5.)
 """
 from __future__ import annotations
 
@@ -93,7 +94,7 @@ _ICONE_CR_MISTRAL = "notebook"
 # Raccourci de la transcription distante, portable : Qt traduit le `Ctrl` portable en ⌘
 # sur macOS, donc une seule séquence donne ⌘T sur Mac et Ctrl+T sur Windows/Linux —
 # aucun code par plateforme. `NativeText` sert l'affichage dans les infobulles (⌘T vs
-# Ctrl+T), comme le fait déjà `ui/dictee_view.py` pour les raccourcis globaux.
+# Ctrl+T).
 _RACCOURCI_TRANSCRIRE = "Ctrl+T"
 _RACCOURCI_TRANSCRIRE_LISIBLE = QKeySequence(_RACCOURCI_TRANSCRIRE).toString(
     QKeySequence.SequenceFormat.NativeText)
@@ -103,7 +104,7 @@ _RACCOURCI_TRANSCRIRE_LISIBLE = QKeySequence(_RACCOURCI_TRANSCRIRE).toString(
 # actions est dimensionnée là-dessus : ajouter un bouton ou une flèche sans bouger ces
 # constantes le fait déborder à gauche, hors de sa colonne (cf. `_construire_table`)
 # — c'est arrivé le 2026-08-24, le bouton se peignait par-dessus l'icône calendrier.
-# `test_largeur_colonne_journal_et_reunion` ne peut pas voir ça : il vérifie la
+# `test_largeur_colonne_selon_le_nombre_de_boutons` ne peut pas voir ça : il vérifie la
 # formule, jamais le nombre de boutons qu'on lui passe. L'accord est testé côté vue.
 NB_BOUTONS_REUNION = 3
 NB_FLECHES_REUNION = 2
@@ -158,7 +159,7 @@ class ReunionView(QWidget):
         self._synchro_bluemind = synchro_bluemind
         self._proposition_en_cours = False
 
-        self._modele = CaptureModel(self._dossier(), est_reunion=True, parent=self)
+        self._modele = CaptureModel(self._dossier(), parent=self)
         self._proxy = QSortFilterProxyModel(self)
         self._proxy.setSourceModel(self._modele)
         self._proxy.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
@@ -222,7 +223,7 @@ class ReunionView(QWidget):
         raccourci.activated.connect(lambda: self._tout_supprimer(None))
 
         # `WidgetShortcut` comme ci-dessus : le raccourci n'existe que quand la table a
-        # le focus, pas depuis les Préférences ni le Journal (l'app n'a qu'une fenêtre,
+        # le focus, pas depuis les Préférences (l'app n'a qu'une fenêtre,
         # ces vues en sont des pages — un contexte applicatif les capterait toutes).
         raccourci_transcrire = QShortcut(QKeySequence(_RACCOURCI_TRANSCRIRE), table)
         raccourci_transcrire.setContext(Qt.ShortcutContext.WidgetShortcut)

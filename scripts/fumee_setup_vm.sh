@@ -4,7 +4,7 @@
 # Verifie tout ce qui est controlable SANS interface graphique : installation
 # silencieuse, integrite du bundle (--version), mise a jour par-dessus (config
 # et Documents preserves), desinstallation complete (docs/32 §4, Registre
-# inclus). Le tray Qt, la dictee reelle et l'en-tete de session restent a
+# inclus). Le tray Qt, une reunion reelle et l'en-tete de session restent a
 # verifier a la main sur la console Proxmox/RDP.
 #
 # Usage (depuis le Mac) :

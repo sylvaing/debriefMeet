@@ -82,9 +82,8 @@ class PremierLancement(CarteFlottante):
         self._radio_local = QRadioButton("Sur cet ordinateur")
         lay.addWidget(self._radio_local)
         lay.addWidget(_note(
-            "La transcription tourne en local : rien ne quitte la machine, et les "
-            "modes Dictée et Journal deviennent disponibles. Le modèle Whisper "
-            "(≈ 1,6 Go) est téléchargé au premier usage."))
+            "La transcription tourne en local : rien ne quitte la machine. Le "
+            "modèle Whisper (≈ 1,6 Go) est téléchargé au premier usage."))
 
         self._radio_distant.toggled.connect(self._bloc_cle.setVisible)
 

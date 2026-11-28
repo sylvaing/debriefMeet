@@ -5,8 +5,9 @@ comportement est piloté par la clé de config ``mode_transcription`` :
 
 - ``distant`` (défaut) : enregistrement Opus seul, transcription et CR délégués à
   l'API Mistral — l'ancien comportement « lite » ;
-- ``local`` : moteur Whisper embarqué (transcription live, différée), diarization,
-  modes Dictée/Journal — l'ancien comportement « complete ».
+- ``local`` : moteur Whisper embarqué (transcription live, différée), diarization
+  — l'ancien comportement « complete » (les modes Dictée/Journal qui en faisaient
+  partie ont été retirés, docs/54 §5).
 
 Le mode est **figé pour la durée du process** : ``initialiser(config)`` est appelé
 une fois au démarrage (``__main__``), et changer le réglage dans les Préférences
@@ -17,7 +18,8 @@ masquée, jamais un moteur fantôme.
 
 Le code métier interroge les prédicats ``avec_*`` — jamais ``mode()`` directement :
 chaque appel documente ainsi *pourquoi* il est conditionné, et un futur mode qui
-garderait la dictée en retirant la diarization ne toucherait que ce module.
+garderait la transcription locale en retirant la diarization ne toucherait que ce
+module.
 """
 from __future__ import annotations
 
@@ -73,10 +75,8 @@ def mode() -> str:
 
 # ── Capacités ────────────────────────────────────────────────────────────────
 #
-# Absentes en distant : le moteur Whisper embarqué, la passe « qui a parlé »
-# (pyannote, déjà hors du bundle Windows) et les modes Dictée/Journal, qui n'ont
-# aucun équivalent distant (leur intérêt est le retour immédiat : presse-papiers /
-# entrée du jour).
+# Absentes en distant : le moteur Whisper embarqué et la passe « qui a parlé »
+# (pyannote, déjà hors du bundle Windows).
 
 def avec_transcription_locale() -> bool:
     """Moteur de transcription embarqué (sélecteur de modèle, transcription en
@@ -86,9 +86,4 @@ def avec_transcription_locale() -> bool:
 
 def avec_diarization() -> bool:
     """Passe finale « qui a parlé » (pyannote) — dépend du moteur local."""
-    return mode() == LOCAL
-
-
-def avec_dictee_journal() -> bool:
-    """Modes Dictée et Journal (tray, pages, raccourcis globaux)."""
     return mode() == LOCAL

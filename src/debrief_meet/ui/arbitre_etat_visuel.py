@@ -1,6 +1,7 @@
 """Arbitre de l'état visuel de l'icône (tray + toolbar) — 2026-08-21.
 
-Historiquement seuls les orchestrateurs d'enregistrement (dictée/réunion/journal)
+Historiquement seuls les orchestrateurs d'enregistrement (réunion — et dictée/journal
+jusqu'à leur retrait, docs/54 §5)
 pilotaient la couleur de l'icône : les jobs lancés depuis l'Historique
 (transcription locale différée, génération des locuteurs, CR Mistral) tournaient
 sans aucun retour visuel. Cet arbitre fusionne les deux sources :

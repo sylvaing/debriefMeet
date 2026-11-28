@@ -1,5 +1,5 @@
-"""Délégué de la colonne « icône de type » (Réunion/Journal) — partagé entre
-les deux tableaux : rendu de l'icône décalée du bord (CHANGELOG_v2 correctif
+"""Délégué de la colonne « icône de type » du tableau des réunions (il était
+partagé avec le tableau du Journal, retiré par docs/54 §5) : rendu de l'icône décalée du bord (CHANGELOG_v2 correctif
 #3) + barre d'accent 3px si la ligne est sélectionnée.
 
 L'icône est peinte manuellement (décalée de `INSET_GAUCHE`) plutôt que par le

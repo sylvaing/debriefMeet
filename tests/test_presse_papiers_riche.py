@@ -43,8 +43,8 @@ def test_copier_riche_de_macos_nutilise_pas_pbcopy(qapp, monkeypatch):
 
 
 def test_copier_reste_du_texte_brut_sans_flavor_html(qapp):
-    """Garde-fou de non-régression : la copie ordinaire (transcription, journal,
-    dictée) ne doit jamais gagner de HTML — coller dans un éditeur markdown ou un
+    """Garde-fou de non-régression : la copie ordinaire (transcription brute) ne
+    doit jamais gagner de HTML — coller dans un éditeur markdown ou un
     terminal donnerait des balises."""
     from PySide6.QtGui import QGuiApplication
 

@@ -414,3 +414,79 @@ Maquette : <https://claude.ai/artifact/WZJP3YaasT4XyH1fMSnf2n>. Docs liées : 31
 (diagnostic), 40 (BlueMind), 42 (Mistral, §4.1 association avant CR, §10.9 erreur
 402), 43 (dossiers, renommage pendant un job), 45 (mode de transcription), 46
 (lexique), 50 (dialogues, pré-cochage), 51 (copie mise en forme), 53 (mise à jour).
+
+## 10. Journal d'implémentation
+
+### Chantier 1 — Retrait Dictée / Journal + migration config v7 (2026-11-28)
+
+**Livré** (aucun autre changement visible) :
+- Supprimés : `core/dictee.py`, `core/journal.py`, `ui/dictee_view.py`,
+  `ui/journal_view.py` ; `Mode.DICTEE`/`Mode.JOURNAL` et `toggle_dictee`/
+  `toggle_journal` ; le prédicat `mode_transcription.avec_dictee_journal()` (ses 7
+  sites d'appel retirés, le comportement réunion est inchangé dans les deux modes) ;
+  `_LigneJournal`, `_ENTETES_JOURNAL`, `COL_*_JOURNAL` et le paramètre `est_reunion`
+  de `CaptureModel` (désormais réunion seule) ; les raccourcis globaux Dictée/Journal
+  (`raccourcis.ACTIONS` = Réunion seule, la fonction `actions()` qui filtrait par mode
+  a disparu) ; les entrées Dictée/Journal du tray ; l'éditeur de dossier Journal et
+  les éditeurs de raccourcis Dictée/Journal des Préférences ; la mention « modes
+  Dictée et Journal » des notes du mode local (Préférences **et** écran de
+  bienvenue) ; la notification « Rien entendu » (`tray.notifier_rien_entendu`, émise
+  par les seuls orchestrateurs Dictée/Journal).
+- Code mort devenu sans appelant, retiré avec ses tests : `fichiers.EcrivainJournal`,
+  `fichiers.lister_enregistrements`, `fichiers.apercu_journal`
+  (`tests/test_historique.py` ne testait que `lister_enregistrements` → supprimé).
+- `__main__` : `--toggle` / `--toggle-journal` restent **acceptés par argparse**
+  (masqués de l'aide) pour qu'un vieux raccourci bureau ne sorte pas en erreur, puis
+  sont ignorés **dans tous les modes** par `executer_commande_ipc` (extraite du
+  `main()` pour être testable), avec une ligne INFO seulement. `--toggle-reunion`
+  inchangé.
+- Config : `VERSION_COURANTE` 6 → 7, `_migrer_v7_retrait_dictee_journal` retire
+  `dossier_journal`, `raccourci_dictee`, `raccourci_journal` du fichier, resauvegarde
+  par le mécanisme commun (comme la v2) ; les 3 clés quittent `_DEFAUTS`. Le dossier
+  du journal sur le disque n'est jamais touché (test : un `2026-11-20.md` présent
+  avant/après, octet pour octet).
+- Libellés de packaging alignés : `NSMicrophoneUsageDescription` (spec macOS),
+  `Comment=` du `.desktop`, `Description:` du `.deb`, en-tête du README.
+- `scripts/rendu_refonte.py` (nouveau, réutilisable par chantier) : fenêtre, menu du
+  tray et 3 sections de Préférences, en mode local et distant, données factices.
+
+**Tests** : 1910 passed → **1871 passed**, 0 échec, 6 deselected (`not integration`,
+segfault de teardown préexistant après le rapport, RC 139). −39 net : 4 fichiers
+supprimés comme demandé + `test_historique.py`, tests journal de `test_fichiers` /
+`test_capture_model`, tests d'exclusivité Dictée↔Réunion de `test_modes`, du bouton
+« grisé si autre type actif » ; ajoutés : `test_main_commandes_ipc.py` (garde IPC,
+effet sur la vraie `MachineEtats`, local **et** distant, + réunion en cours non
+arrêtée par un vieux `--toggle`), `TestMigrationV7RetraitDicteeJournal` (6 tests),
+onglets/menu/raccourcis vérifiés dans les deux modes.
+
+**Décisions à revoir** :
+- **Onglet « Réunion » conservé seul** dans la barre (aspect actuel du mode distant) :
+  le retirer revient à refaire la toolbar, ce qui est le chantier 2.
+- L'état « désactivé » de `CaptureActionBar` (un AUTRE mode enregistre) et le test de
+  doublon entre raccourcis des Préférences ont été **retirés** : inatteignables avec un
+  seul mode / un seul raccourci, donc impossibles à tester. Le signal
+  `MachineEtats.erreur` (conflit de modes) reste, mais n'est plus émis par aucun
+  chemin — à retirer au chantier 2 si rien ne le réutilise.
+- `BulkActionBar(avec_ignorer_audio=False)` n'avait que le Journal pour client ; le
+  paramètre est laissé (la sélection multiple est refaite au chantier 2).
+- Bouton « Réinitialiser les défauts » des raccourcis laissé en place (retiré par
+  §4.11 au chantier 4).
+- Une ligne INFO (et non rien du tout) pour les commandes retirées : « silencieux »
+  côté utilisateur, mais traçable dans un diagnostic.
+- `tests/conftest.py` : le garde-fou qui joint les QThread des orchestrateurs
+  avalait l'`ImportError` — le retrait de `core/dictee.py` l'aurait **désactivé en
+  silence pour toute la suite**. Il importe désormais `OrchestrateurReunion`
+  directement, sans repli.
+- `CLAUDE.md` cite encore `avec_dictee_journal()` parmi les prédicats à utiliser
+  (§ « Mode de transcription ») : non modifié par ce chantier, à mettre à jour.
+
+**Écarts à la maquette** : sans objet pour ce chantier (aucun écran redessiné) ; les
+rendus `.maquette-refonte/rendus/chantier-1/` constatent l'absence de Dictée/Journal
+dans la fenêtre (onglet Réunion seul), le menu du tray (« Démarrer Réunion » seul) et
+les Préférences (Dossiers : Réunions seul ; Raccourcis : Réunion seul), dans les deux
+modes. Le menu du tray reste l'ancien (libellés, « Exporter le diagnostic… ») jusqu'au
+chantier 6.
+
+**Blocages / non fait** : rien de bloquant. Non vérifié : un vrai raccourci bureau
+`--toggle` sur une instance en cours (le chemin IPC est testé au niveau de la fonction
+appelée par le serveur, pas de bout en bout entre deux processus).

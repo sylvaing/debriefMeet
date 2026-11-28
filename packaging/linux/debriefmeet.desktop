@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=debriefMeet
-Comment=Transcription vocale — dictée, réunion, journal
+Comment=Transcription vocale de réunions
 Exec=/opt/debriefmeet/debriefMeet
 Icon=debriefmeet
 Terminal=false

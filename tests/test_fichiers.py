@@ -9,17 +9,14 @@ import numpy as np
 import pytest
 
 from debrief_meet.core.fichiers import (
-    EcrivainJournal,
     EcrivainReunion,
     EnregistreurAudioReunion,
     ErreurFfmpegIntrouvable,
-    apercu_journal,
     chemin_cr_mistral,
     chemin_ffmpeg,
     chemin_locuteurs,
     chemin_reunion,
     chemins_audio_reunion,
-    lister_enregistrements,
     lister_reunions,
     nom_dossier_reunion,
     pistes_audio_existantes,
@@ -74,14 +71,6 @@ def test_lister_reunions_tri_recent_dabord(tmp_path):
         (d / "transcription.md").write_text("x")
     noms = [f.parent.name for f in lister_reunions(tmp_path)]
     assert noms == ["2026-05-02_09-00-00", "2026-05-01_10-00-00", "2026-04-30_08-00-00"]
-
-
-def test_lister_enregistrements_reste_pour_le_journal(tmp_path):
-    """Le journal (`AAAA-MM-JJ.md`, à plat) est inchangé par docs/43 — pas de dossier,
-    pas de dérivés à exclure."""
-    (tmp_path / "2026-05-01.md").write_text("journal")
-    noms = [f.name for f in lister_enregistrements(tmp_path)]
-    assert noms == ["2026-05-01.md"]
 
 
 def test_pistes_audio_existantes(tmp_path):
@@ -522,8 +511,8 @@ def test_date_heure_reunion_slug_contenant_underscore(tmp_path):
     assert date_heure_reunion(md) == datetime(2026, 7, 27, 16, 5, 12)
 
 
-def test_date_heure_reunion_nom_journal_est_none(tmp_path):
-    assert date_heure_reunion(tmp_path / "2026-06-29.md") is None    # entrée de journal
+def test_date_heure_reunion_fichier_a_plat_est_none(tmp_path):
+    assert date_heure_reunion(tmp_path / "2026-06-29.md") is None    # pas de dossier de réunion
 
 
 def test_date_heure_reunion_date_invalide(tmp_path):
@@ -733,37 +722,6 @@ def test_formater_duree_pile_une_heure():
 
 def test_formater_duree_inconnue():
     assert formater_duree(None) == "—"
-
-
-# ── Aperçu journal (colonne « note », refonte design) ──────────────────────────
-
-def test_apercu_journal_derniere_ligne_utile(tmp_path):
-    md = tmp_path / "2026-07-04.md"
-    EcrivainJournal(tmp_path).ajouter_entree(
-        "Première entrée", horodatage=datetime(2026, 7, 4, 9, 0)
-    )
-    EcrivainJournal(tmp_path).ajouter_entree(
-        "Deuxième entrée", horodatage=datetime(2026, 7, 4, 9, 5)
-    )
-    assert apercu_journal(md) == "Deuxième entrée"
-
-
-def test_apercu_journal_tronque(tmp_path):
-    md = tmp_path / "j.md"
-    md.write_text("# Titre\n\n## 10:00\n\n" + "x" * 100 + "\n\n---\n", encoding="utf-8")
-    apercu = apercu_journal(md, longueur=20)
-    assert len(apercu) == 20
-    assert apercu.endswith("…")
-
-
-def test_apercu_journal_fichier_absent(tmp_path):
-    assert apercu_journal(tmp_path / "absent.md") == ""
-
-
-def test_apercu_journal_vide(tmp_path):
-    md = tmp_path / "j.md"
-    md.write_text("# Titre\n\n---\n", encoding="utf-8")
-    assert apercu_journal(md) == ""
 
 
 # ── prechauffer_ffmpeg() — scan antivirus payé au lancement, pas au 1ᵉʳ enregistrement ──
@@ -979,6 +937,6 @@ def test_resoudre_ignore_les_dossiers_d_un_autre_horodatage(tmp_path):
 
 
 def test_resoudre_inchange_sur_un_nom_non_horodate(tmp_path):
-    """Journal (`AAAA-MM-JJ.md`, à plat) ou chemin arbitraire : rien à résoudre."""
+    """Fichier à plat (`AAAA-MM-JJ.md`) ou chemin arbitraire : rien à résoudre."""
     md = tmp_path / "dossier-disparu" / "notes.md"
     assert resoudre_chemin_reunion(md) == md

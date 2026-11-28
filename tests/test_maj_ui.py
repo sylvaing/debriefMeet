@@ -19,7 +19,6 @@ from debrief_meet.ui.tray import IconeTray
 def _config(tmp_path):
     cfg = Config(chemin=tmp_path / "config.json")
     cfg.set("dossier_reunions", str(tmp_path / "r"))
-    cfg.set("dossier_journal", str(tmp_path / "j"))
     return cfg
 
 

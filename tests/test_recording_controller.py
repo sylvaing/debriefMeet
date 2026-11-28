@@ -21,7 +21,9 @@ def machine(qapp):
 
 @pytest.fixture
 def vues():
-    return {Mode.REUNION: FausseVue(), Mode.DICTEE: FausseVue(), Mode.JOURNAL: FausseVue()}
+    """Une seule vue de capture depuis le retrait de la Dictée et du Journal
+    (docs/54 §5) — dict conservé pour garder les tests lisibles tels quels."""
+    return {Mode.REUNION: FausseVue()}
 
 
 @pytest.fixture
@@ -30,17 +32,17 @@ def ctrl(machine, vues):
     `qapp` est partagée entre tous les tests (session pytest-qt) : un timer
     répétitif laissé actif sur un contrôleur devenu non référencé peut tirer
     plus tard, dans un autre test, sur un objet déjà détruit (crash natif)."""
-    controller = RecordingController(machine, vues[Mode.REUNION], vues[Mode.DICTEE], vues[Mode.JOURNAL])
+    controller = RecordingController(machine, vues[Mode.REUNION])
     yield controller
     controller._timer.stop()
 
 
-def test_construction_notifie_les_3_vues_en_idle(qapp, machine, vues, ctrl):
+def test_construction_notifie_la_vue_en_idle(qapp, machine, vues, ctrl):
     for vue in vues.values():
         assert vue.appels == [(Mode.IDLE, 0)]
 
 
-def test_demarrage_notifie_les_3_vues(qapp, machine, vues, ctrl):
+def test_demarrage_notifie_la_vue(qapp, machine, vues, ctrl):
     for vue in vues.values():
         vue.appels.clear()
     machine.toggle_reunion()

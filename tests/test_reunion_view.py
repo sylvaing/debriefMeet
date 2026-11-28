@@ -122,7 +122,6 @@ class FauxGestionnaireCRMistral(QObject):
 def _config(tmp_path):
     cfg = Config(chemin=tmp_path / "config.json")
     cfg.set("dossier_reunions", str(tmp_path))
-    cfg.set("dossier_journal", str(tmp_path))
     return cfg
 
 
@@ -757,7 +756,7 @@ def _vue_max_boutons(machine, tmp_path):
 def test_colonne_actions_dimensionnee_pour_les_boutons_reellement_produits(qapp, machine, tmp_path):
     """Régression du 2026-08-24 : le 3ᵉ bouton (« Copier le fichier ») avait été
     ajouté à `_boutons_reunion` sans bouger la largeur de la colonne, restée calée
-    sur 2 boutons — 32 px de trop peu. `test_largeur_colonne_journal_et_reunion` ne
+    sur 2 boutons — 32 px de trop peu. `test_largeur_colonne_selon_le_nombre_de_boutons` ne
     voyait rien : il vérifie la formule, pas le nombre de boutons qu'on lui passe."""
     vue = _vue_max_boutons(machine, tmp_path)
     boutons = _boutons(vue)
@@ -1192,13 +1191,6 @@ def test_bouton_bascule_declenche_toggle_reunion(qapp, machine, tmp_path):
     assert machine.mode == Mode.REUNION
 
 
-def test_bouton_grise_si_autre_type_actif(qapp, machine, tmp_path):
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    machine.toggle_dictee()
-    vue.definir_etat_enregistrement(machine.mode, machine.elapsed_seconds())
-    assert not vue._action_bar._bouton.isEnabled()
-
-
 # ── Ligne « en cours » (CHANGELOG_v2 §3) ─────────────────────────────────────
 
 def test_ligne_en_cours_inseree_en_tete(qapp, machine, tmp_path):
@@ -1224,12 +1216,6 @@ def test_ligne_en_cours_disparait_a_l_arret(qapp, machine, tmp_path):
     vue.definir_etat_enregistrement(Mode.REUNION, 5)
     assert vue._modele.rowCount() == 1
     vue.definir_etat_enregistrement(Mode.IDLE, 0)
-    assert vue._modele.rowCount() == 0
-
-
-def test_ligne_en_cours_absente_pour_autre_type(qapp, machine, tmp_path):
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    vue.definir_etat_enregistrement(Mode.DICTEE, 5)
     assert vue._modele.rowCount() == 0
 
 
@@ -1531,8 +1517,8 @@ def _selectionner(vue: ReunionView, *rows: int) -> None:
 
 
 def test_raccourci_transcription_existe_sur_la_table_et_reste_local(qapp, machine, tmp_path):
-    """`WidgetShortcut` : sinon le raccourci capterait aussi les Préférences et le
-    Journal, qui sont des PAGES de la même et unique fenêtre."""
+    """`WidgetShortcut` : sinon le raccourci capterait aussi les Préférences, qui
+    sont une PAGE de la même et unique fenêtre."""
     _reunion_en_attente(tmp_path)
     vue, _, _ = _vue_transcription(tmp_path, machine)
     sc = _raccourci_transcrire(vue)

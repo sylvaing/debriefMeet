@@ -1,5 +1,6 @@
-"""Modèle de table des captures (Historique, refonte design) — un par onglet
-(Réunions / Journal), même classe paramétrée par `est_reunion`.
+"""Modèle de table des réunions (Historique, refonte design). Il servait aussi
+l'onglet Journal (classe paramétrée par `est_reunion`) jusqu'au retrait de la
+Dictée et du Journal (docs/54 §5).
 
 Les valeurs affichées sont précalculées à `recharger()` (une passe disque par
 ligne), pas recalculées à chaque `data()` — cf. l'ancienne `FenetreHistorique`
@@ -15,14 +16,12 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PySide6.QtGui import QColor, QFont
 
 from debrief_meet.core.fichiers import (
-    apercu_journal,
     chemin_cr_mistral,
     chemin_locuteurs,
     date_heure_reunion,
     definir_titre,
     duree_reunion,
     formater_duree,
-    lister_enregistrements,
     lister_reunions,
     pistes_audio_existantes,
     renommer_dossier_reunion,
@@ -38,8 +37,6 @@ from debrief_meet.ui.theme import C, MONO, SANS
 # d'historique ») — lues par `TexteLigneDelegate` (Qt.FontRole/Qt.ForegroundRole).
 _FONT_TITRE = QFont(SANS, 13.5, QFont.Weight.Bold)
 _FONT_MONO = QFont(MONO, 12)
-_FONT_FICHIER = QFont(MONO, 13, QFont.Weight.Medium)
-_FONT_NOTE = QFont(SANS, 12.5)
 _COULEUR_SECONDAIRE = QColor(C.INK500)
 
 # Rôle custom : chemin du fichier associé à la ligne (toutes colonnes). `Qt.UserRole`
@@ -47,10 +44,8 @@ _COULEUR_SECONDAIRE = QColor(C.INK500)
 ROLE_CHEMIN = Qt.ItemDataRole.UserRole + 1
 
 COLS_REUNIONS = ("type", "titre", "date", "durée", "état", "calendrier", "actions")
-COLS_JOURNAL = ("icône", "fichier", "note", "actions")
 
 _ENTETES_REUNIONS = ("", "TITRE", "DATE", "DURÉE", "ÉTAT", "", "")
-_ENTETES_JOURNAL = ("", "FICHIER", "NOTE", "")
 
 # Colonne 0 pendant un traitement **a posteriori** sur la réunion (≠ ligne « en
 # cours », qui est l'enregistrement live et garde son micro) : l'icône « réunion »
@@ -76,8 +71,6 @@ _TOOLTIPS_JOB = {
 COL_TITRE_REUNION = 1
 COL_CALENDRIER_REUNION = 5  # DESIGN.md §8.6.2 — colonne dédiée, sortie de la rangée d'actions
 COL_ACTIONS_REUNION = 6
-COL_FICHIER_JOURNAL = 1
-COL_ACTIONS_JOURNAL = 3
 
 
 @dataclass
@@ -93,13 +86,6 @@ class _LigneReunion:
     en_attente: bool
     cr_disponible: bool = False  # CR généré par une IA externe (Mistral) — <stem>_CR.md
     en_cours: bool = False  # ligne live insérée en tête pendant l'enregistrement (pas de fichier réel)
-
-
-@dataclass
-class _LigneJournal:
-    chemin: Path
-    nom: str
-    note: str
 
 
 def _construire_ligne_reunion(chemin: Path) -> _LigneReunion:
@@ -136,10 +122,6 @@ def _construire_ligne_reunion(chemin: Path) -> _LigneReunion:
     )
 
 
-def _construire_ligne_journal(chemin: Path) -> _LigneJournal:
-    return _LigneJournal(chemin=chemin, nom=chemin.name, note=apercu_journal(chemin))
-
-
 def _construire_ligne_en_cours(secondes: int) -> _LigneReunion:
     """Ligne « Réunion en cours » (CHANGELOG_v2 §3) — pas de fichier réel, chemin
     sentinelle jamais déréférencé (actions désactivées, ligne non sélectionnable)."""
@@ -158,14 +140,13 @@ def _construire_ligne_en_cours(secondes: int) -> _LigneReunion:
 
 
 class CaptureModel(QAbstractTableModel):
-    """Table des enregistrements d'un dossier (Réunions ou Journal selon `est_reunion`)."""
+    """Table des réunions d'un dossier."""
 
-    def __init__(self, dossier: Path, est_reunion: bool, parent=None) -> None:
+    def __init__(self, dossier: Path, parent=None) -> None:
         super().__init__(parent)
         self._dossier = dossier
-        self._est_reunion = est_reunion
-        self._lignes: list[_LigneReunion] | list[_LigneJournal] = []
-        self._ligne_en_cours: _LigneReunion | None = None  # Réunion uniquement (CHANGELOG_v2 §3)
+        self._lignes: list[_LigneReunion] = []
+        self._ligne_en_cours: _LigneReunion | None = None  # CHANGELOG_v2 §3
         self._chemin_actif: Path | None = None  # exclu du listing pendant l'enregistrement
         self._job_chemin: Path | None = None    # réunion sous traitement a posteriori
         self._job_type: str | None = None
@@ -178,15 +159,14 @@ class CaptureModel(QAbstractTableModel):
         return len(self._lignes) + (1 if self._ligne_en_cours is not None else 0)
 
     def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
-        return 0 if parent.isValid() else (7 if self._est_reunion else 4)
+        return 0 if parent.isValid() else len(COLS_REUNIONS)
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if orientation != Qt.Orientation.Horizontal or role != Qt.ItemDataRole.DisplayRole:
             return None
-        entetes = _ENTETES_REUNIONS if self._est_reunion else _ENTETES_JOURNAL
-        return entetes[section]
+        return _ENTETES_REUNIONS[section]
 
-    def _ligne_a_index(self, row: int) -> _LigneReunion | _LigneJournal | None:
+    def _ligne_a_index(self, row: int) -> _LigneReunion | None:
         if self._ligne_en_cours is not None:
             if row == 0:
                 return self._ligne_en_cours
@@ -197,10 +177,10 @@ class CaptureModel(QAbstractTableModel):
 
     def flags(self, index: QModelIndex) -> Qt.ItemFlag:
         ligne = self._ligne_a_index(index.row()) if index.isValid() else None
-        if isinstance(ligne, _LigneReunion) and ligne.en_cours:
+        if ligne is not None and ligne.en_cours:
             return Qt.ItemFlag.ItemIsEnabled  # ni sélectionnable ni éditable
         base = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
-        if self._est_reunion and index.column() == COL_TITRE_REUNION:
+        if index.column() == COL_TITRE_REUNION:
             base |= Qt.ItemFlag.ItemIsEditable
         return base
 
@@ -215,9 +195,7 @@ class CaptureModel(QAbstractTableModel):
         if role == ROLE_CHEMIN:
             return ligne.chemin
 
-        if self._est_reunion:
-            return self._data_reunion(ligne, col, role)
-        return self._data_journal(ligne, col, role)
+        return self._data_reunion(ligne, col, role)
 
     def _data_reunion(self, ligne: _LigneReunion, col: int, role: int):
         if col == 0 and role in (Qt.ItemDataRole.DecorationRole, Qt.ItemDataRole.ToolTipRole):
@@ -260,26 +238,8 @@ class CaptureModel(QAbstractTableModel):
             return None
         return self._job_type or JOB_AUTRE
 
-    def _data_journal(self, ligne: _LigneJournal, col: int, role: int):
-        if role == Qt.ItemDataRole.DecorationRole and col == 0:
-            return icone_svg_teintee(icone_phosphor("notebook"), C.INK400, 16)
-        if role == Qt.ItemDataRole.DisplayRole:
-            if col == COL_FICHIER_JOURNAL:
-                return ligne.nom
-            if col == 2:
-                return ligne.note
-        if role == Qt.ItemDataRole.FontRole:
-            if col == COL_FICHIER_JOURNAL:
-                return _FONT_FICHIER
-            if col == 2:
-                return _FONT_NOTE
-        if role == Qt.ItemDataRole.ForegroundRole and col == 2:
-            return _COULEUR_SECONDAIRE
-        return None
-
     def setData(self, index: QModelIndex, value, role: int = Qt.ItemDataRole.EditRole) -> bool:
-        if (not self._est_reunion or index.column() != COL_TITRE_REUNION
-                or role != Qt.ItemDataRole.EditRole):
+        if index.column() != COL_TITRE_REUNION or role != Qt.ItemDataRole.EditRole:
             return False
         ligne = self._ligne_a_index(index.row())
         if ligne is None or ligne.en_cours:
@@ -301,8 +261,6 @@ class CaptureModel(QAbstractTableModel):
 
     def definir_ligne_en_cours(self, active: bool, secondes: int = 0) -> None:
         """Insère/retire/actualise la ligne « Réunion en cours » en tête de table."""
-        if not self._est_reunion:
-            return
         if not active:
             if self._ligne_en_cours is not None:
                 self.beginRemoveRows(QModelIndex(), 0, 0)
@@ -321,11 +279,11 @@ class CaptureModel(QAbstractTableModel):
 
     def chemin_a_la_ligne(self, row: int) -> Path | None:
         ligne = self._ligne_a_index(row)
-        if ligne is None or (isinstance(ligne, _LigneReunion) and ligne.en_cours):
+        if ligne is None or ligne.en_cours:
             return None
         return ligne.chemin
 
-    def info_ligne(self, row: int) -> _LigneReunion | _LigneJournal | None:
+    def info_ligne(self, row: int) -> _LigneReunion | None:
         return self._ligne_a_index(row)
 
     def ligne_pour_chemin(self, chemin: Path) -> int | None:
@@ -351,10 +309,9 @@ class CaptureModel(QAbstractTableModel):
         self._job_type = type_job
 
     def recharger(self) -> None:
-        fichiers = lister_reunions(self._dossier) if self._est_reunion else lister_enregistrements(self._dossier)
+        fichiers = lister_reunions(self._dossier)
         if self._chemin_actif is not None:
             fichiers = [f for f in fichiers if f != self._chemin_actif]
-        constructeur = _construire_ligne_reunion if self._est_reunion else _construire_ligne_journal
         self.beginResetModel()
-        self._lignes = [constructeur(f) for f in fichiers]
+        self._lignes = [_construire_ligne_reunion(f) for f in fichiers]
         self.endResetModel()

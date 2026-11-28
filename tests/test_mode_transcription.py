@@ -116,11 +116,15 @@ def test_capacites_local(monkeypatch):
     monkeypatch.setattr(mode_transcription, "_mode", mode_transcription.LOCAL)
     assert mode_transcription.avec_transcription_locale()
     assert mode_transcription.avec_diarization()
-    assert mode_transcription.avec_dictee_journal()
 
 
 def test_capacites_distant(monkeypatch):
     monkeypatch.setattr(mode_transcription, "_mode", mode_transcription.DISTANT)
     assert not mode_transcription.avec_transcription_locale()
     assert not mode_transcription.avec_diarization()
-    assert not mode_transcription.avec_dictee_journal()
+
+
+def test_plus_de_predicat_dictee_journal():
+    """Dictée et Journal retirés (docs/54 §5) : le prédicat n'existe plus, aucun site
+    d'appel ne peut s'y raccrocher."""
+    assert not hasattr(mode_transcription, "avec_dictee_journal")

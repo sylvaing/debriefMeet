@@ -1,13 +1,13 @@
-"""Barre d'action de section (Réunion/Dictée/Journal) — bouton bascule
+"""Barre d'action de la section Réunion — bouton bascule
 Démarrer/Arrêter + recherche optionnelle (refonte design v2, CHANGELOG_v2 §1/§2).
 
 Remplace le `StartButtonGroup` segmenté de la toolbar (supprimé) : chaque page
 de type porte désormais sa propre barre, avec un seul bouton bascule dont
-l'état dépend de `MachineEtats.mode` (repos/actif/desactive), piloté par
+l'état dépend de `MachineEtats.mode` (repos/actif), piloté par
 `RecordingController`. Le bouton n'émet qu'un signal sans argument — `mode`
-est déjà fixé à la construction — la cible (`machine.toggle_x`) gère elle-même
-démarrage/arrêt selon son propre état ; l'état « desactive » (un autre type
-enregistre) désactive le bouton, ce qui empêche déjà tout clic indésirable.
+est déjà fixé à la construction — la cible (`machine.toggle_reunion`) gère
+elle-même démarrage/arrêt selon son propre état. L'ancien état « desactive » (un
+AUTRE type enregistre : Dictée ou Journal) a disparu avec ces modes (docs/54 §5).
 """
 from __future__ import annotations
 
@@ -22,15 +22,13 @@ from debrief_meet.ui.icones import icone_phosphor, icone_svg_teintee
 from debrief_meet.ui.pulsing_dot import PointPulsant
 from debrief_meet.ui.theme import C, MONO, SANS
 
+# Une entrée par mode d'enregistrement — Réunion seule depuis le retrait de la Dictée
+# et du Journal (docs/54 §5).
 _ICONES = {
-    Mode.DICTEE: "microphone",
     Mode.REUNION: "users-three",
-    Mode.JOURNAL: "notebook",
 }
 _LABELS_DEMARRER = {
-    Mode.DICTEE: "Démarrer la dictée",
     Mode.REUNION: "Démarrer l'enregistrement",
-    Mode.JOURNAL: "Démarrer le journal",
 }
 
 _STYLE_PRIMAIRE = (
@@ -40,10 +38,6 @@ _STYLE_PRIMAIRE = (
 )
 _STYLE_DANGER = (
     f"QPushButton {{ background: {C.REC}; color: #fff; border: none;"
-    f" border-radius: 9px; padding: 9px 18px; font-weight: 600; }}"
-)
-_STYLE_DESACTIVE = (
-    f"QPushButton {{ background: {C.NEUTRAL_BG}; color: {C.INK300}; border: none;"
     f" border-radius: 9px; padding: 9px 18px; font-weight: 600; }}"
 )
 
@@ -92,11 +86,6 @@ class CaptureActionBar(QWidget):
         self._chrono.hide()
         layout.addWidget(self._chrono)
 
-        self._msg_autre = QLabel("Un enregistrement est déjà en cours.", self)
-        self._msg_autre.setStyleSheet(f"color: {C.INK300}; font-size: 12px;")
-        self._msg_autre.hide()
-        layout.addWidget(self._msg_autre)
-
         self._bulk: BulkActionBar | None = None
         if actions_masse:
             self._bulk = BulkActionBar(avec_ignorer_audio, self)
@@ -128,10 +117,8 @@ class CaptureActionBar(QWidget):
         self._dernier_etat = (mode_actif, secondes)
         if mode_actif == self._mode:
             self._configurer_actif(secondes)
-        elif mode_actif is Mode.IDLE:
-            self._configurer_repos()
         else:
-            self._configurer_desactive()
+            self._configurer_repos()
 
     def _sur_clic(self) -> None:
         """Retour visuel immédiat avant la bascule : le démarrage/arrêt de la capture
@@ -158,7 +145,6 @@ class CaptureActionBar(QWidget):
         self._bouton.setIcon(icone_svg_teintee(icone_phosphor(_ICONES[self._mode]), "#FFFFFF", 16))
         self._point.hide()
         self._chrono.hide()
-        self._msg_autre.hide()
 
     def _configurer_actif(self, secondes: int) -> None:
         self._bouton.setEnabled(True)
@@ -168,13 +154,3 @@ class CaptureActionBar(QWidget):
         self._chrono.setText(formater_chrono(secondes))
         self._point.show()
         self._chrono.show()
-        self._msg_autre.hide()
-
-    def _configurer_desactive(self) -> None:
-        self._bouton.setEnabled(False)
-        self._bouton.setStyleSheet(_STYLE_DESACTIVE)
-        self._bouton.setText(" " + _LABELS_DEMARRER[self._mode])
-        self._bouton.setIcon(icone_svg_teintee(icone_phosphor(_ICONES[self._mode]), C.INK300, 16))
-        self._point.hide()
-        self._chrono.hide()
-        self._msg_autre.show()

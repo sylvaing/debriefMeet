@@ -1,6 +1,6 @@
 # debriefMeet
 
-Transcription de réunions, dictée et journal vocal — application de bureau pour
+Transcription et compte-rendu de réunions — application de bureau pour
 **macOS, Windows et Linux**, écrite en Python + PySide6 (Qt 6).
 
 Elle enregistre deux pistes séparées pendant une visio (votre micro, le son des
@@ -12,18 +12,18 @@ transcription, choisis dans les Préférences :
 | **Distant** (défaut) | API Mistral (Voxtral) | API Mistral | une clé API Mistral |
 | **Local** | Whisper embarqué (mlx sur Apple Silicon, faster-whisper CPU sur Windows) + diarization « qui a parlé » (pyannote) | API Mistral | ~1,5 Go de modèle téléchargé au 1ᵉʳ lancement, un token Hugging Face pour la diarization |
 
-Le mode Local ajoute la **Dictée** (vers le presse-papiers) et le **Journal** (une note
-vocale par jour). Linux ne propose que le mode Distant en v1.
+Linux ne propose que le mode Distant en v1. (La Dictée et le Journal du mode Local ont
+été retirés fin 2026, docs/54 §5 : les fichiers de journal déjà écrits restent sur le
+disque, l'app ne les lit plus.)
 
 Autres fonctions : association d'une réunion à un événement du **calendrier BlueMind**
 (titre, participants, biais de transcription), **lexique** de corrections « entendu →
 à écrire » injecté dans les prompts, copie du compte-rendu **mise en forme** pour un
-collage dans un éditeur riche (CRM, webmail), raccourcis globaux (macOS, Windows),
+collage dans un éditeur riche (CRM, webmail), raccourci global « Démarrer une réunion » (macOS, Windows),
 export de diagnostic (zip de logs, secrets caviardés).
 
 Les fichiers vivent hors de l'app, dans `~/Documents/debriefMeet/` : un dossier par
-réunion (`transcription.md`, `moi.opus`, `systeme.opus`, `CR.md`…) et un fichier par
-jour pour le journal.
+réunion (`transcription.md`, `moi.opus`, `systeme.opus`, `CR.md`…).
 
 ---
 

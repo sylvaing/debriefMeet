@@ -11,9 +11,7 @@ logger = logging.getLogger(__name__)
 
 class Mode(Enum):
     IDLE = auto()
-    DICTEE = auto()
     REUNION = auto()
-    JOURNAL = auto()
 
 
 class EtatVisuel(Enum):
@@ -21,7 +19,7 @@ class EtatVisuel(Enum):
 
     REPOS          : aucune activité — icône template monochrome (s'adapte à la barre).
     ENREGISTREMENT : capture audio en cours — rouge.
-    TRANSCRIPTION  : transcription en cours (dictée/journal, à l'arrêt) — orange.
+    TRANSCRIPTION  : traitement en cours (job a posteriori de l'Historique) — orange.
     TERMINE        : transcription terminée — vert, bref, puis retour REPOS.
     ERREUR         : échec de transcription — gris, bref, puis retour REPOS.
     """
@@ -68,14 +66,8 @@ class MachineEtats(QObject):
             return 0
         return int(time.monotonic() - self._debut)
 
-    def toggle_dictee(self) -> bool:
-        return self._transition(Mode.DICTEE)
-
     def toggle_reunion(self) -> bool:
         return self._transition(Mode.REUNION)
-
-    def toggle_journal(self) -> bool:
-        return self._transition(Mode.JOURNAL)
 
     def _transition(self, cible: Mode) -> bool:
         if self._mode == cible:

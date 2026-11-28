@@ -18,7 +18,6 @@ def test_etat_repos_bouton_actif_et_pas_de_chrono(qapp):
     assert barre._bouton.isEnabled()
     assert barre._chrono.isHidden()
     assert barre._point.isHidden()
-    assert barre._msg_autre.isHidden()
     assert "Démarrer l'enregistrement" in barre._bouton.text()
 
 
@@ -32,27 +31,10 @@ def test_etat_actif_affiche_point_et_chrono(qapp):
     assert "Arrêter" in barre._bouton.text()
 
 
-def test_etat_autre_type_grise_le_bouton(qapp):
-    barre = CaptureActionBar(Mode.DICTEE, avec_recherche=False)
-    barre.definir_etat(Mode.REUNION, secondes=5)
-    assert not barre._bouton.isEnabled()
-    assert not barre._msg_autre.isHidden()
-    assert barre._chrono.isHidden()
-
-
 def test_clic_emet_demande_bascule(qapp, qtbot):
-    barre = CaptureActionBar(Mode.JOURNAL, avec_recherche=False)
+    barre = CaptureActionBar(Mode.REUNION, avec_recherche=False)
     with qtbot.waitSignal(barre.demande_bascule, timeout=1000):
         barre._bouton.click()
-
-
-def test_clic_desactive_n_emet_rien(qapp, qtbot):
-    barre = CaptureActionBar(Mode.DICTEE, avec_recherche=False)
-    barre.definir_etat(Mode.REUNION)
-    appels = []
-    barre.demande_bascule.connect(lambda: appels.append(True))
-    barre._bouton.click()
-    assert appels == []
 
 
 # ── Retour visuel immédiat au clic (le démarrage de capture bloque le thread UI) ──
@@ -85,8 +67,7 @@ def test_clic_arret_affiche_l_etat_intermediaire(qapp):
 
 
 def test_clic_refuse_restaure_l_etat_precedent(qapp):
-    # Bascule refusée (autre mode démarré via raccourci entre-temps) : aucun
-    # mode_change émis → le bouton doit revenir de « Démarrage… » à l'état repos.
+    # Bascule sans effet : aucun mode_change émis → le bouton doit revenir de « Démarrage… » à l'état repos.
     barre = CaptureActionBar(Mode.REUNION, avec_recherche=False)
     barre._bouton.click()                          # personne ne réapplique d'état
     assert "Démarrer l'enregistrement" in barre._bouton.text()
@@ -94,7 +75,7 @@ def test_clic_refuse_restaure_l_etat_precedent(qapp):
 
 
 def test_recherche_optionnelle(qapp):
-    sans = CaptureActionBar(Mode.DICTEE, avec_recherche=False)
+    sans = CaptureActionBar(Mode.REUNION, avec_recherche=False)
     assert sans._recherche is None
 
     avec = CaptureActionBar(Mode.REUNION, avec_recherche=True, placeholder_recherche="Rechercher…")
@@ -140,11 +121,11 @@ def test_bulk_signaux_relayes(qapp, qtbot):
         barre._bulk.deselection.emit()
 
 
-def test_bulk_journal_sans_bouton_ignorer_audio(qapp):
+def test_bulk_sans_bouton_ignorer_audio_si_non_demande(qapp):
     from PySide6.QtWidgets import QPushButton
 
     from debrief_meet.ui.bulk_action_bar import BulkActionBar
     bulk = BulkActionBar(avec_ignorer_audio=False)
     libelles = [b.text().strip() for b in bulk.findChildren(QPushButton)]
-    assert "Ignorer l'audio" not in libelles      # variante Journal : suppression seule
+    assert "Ignorer l'audio" not in libelles      # variante sans audio : suppression seule
     assert any("Supprimer" in x for x in libelles)

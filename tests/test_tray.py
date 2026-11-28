@@ -13,7 +13,6 @@ from debrief_meet.ui.tray import IconeTray
 def _config(tmp_path):
     cfg = Config(chemin=tmp_path / "config.json")
     cfg.set("dossier_reunions", str(tmp_path / "r"))
-    cfg.set("dossier_journal", str(tmp_path / "j"))
     return cfg
 
 
@@ -82,15 +81,20 @@ def test_clic_sur_notif_reunion_expiree_ne_demarre_pas(qapp, tmp_path):
     assert machine.est_actif is False
 
 
-def test_clic_sur_notif_reunion_pendant_mode_actif_ne_demarre_pas(qapp, tmp_path):
+def test_clic_sur_notif_reunion_pendant_un_enregistrement_ne_l_arrete_pas(qapp, tmp_path):
+    """Un enregistrement tourne déjà : le clic ne doit ni en démarrer un autre ni,
+    surtout, basculer (arrêter) celui en cours."""
     machine = MachineEtats()
-    machine.toggle_dictee()
+    machine.toggle_reunion()
     cfg = _config(tmp_path)
     fenetre = FenetrePrincipale(machine, cfg)
-    tray = IconeTray(machine, cfg, fenetre_principale=fenetre)
-    tray.notifier_reunion_due(_evt())
-    tray._on_notification_cliquee()
-    assert machine.mode.name == "DICTEE"  # inchangé, pas basculé vers réunion
+    try:
+        tray = IconeTray(machine, cfg, fenetre_principale=fenetre)
+        tray.notifier_reunion_due(_evt())
+        tray._on_notification_cliquee()
+        assert machine.mode is Mode.REUNION  # inchangé, pas arrêté
+    finally:
+        fenetre._recording_controller._timer.stop()
 
 
 def test_autre_notification_ecrase_la_precedente(qapp, tmp_path):
@@ -138,14 +142,17 @@ def test_sur_reunion_demarree_sans_evenement_en_attente_no_op(qapp, tmp_path):
     assert existe(md) is False
 
 
-def test_menu_a_les_actions_attendues_dans_l_ordre(qapp, tmp_path):
+@pytest.mark.parametrize("mode", ["mode_local", "mode_distant"])
+def test_menu_a_les_actions_attendues_dans_l_ordre(qapp, tmp_path, mode, request):
+    """Plus d'entrée Dictée ni Journal, dans les deux modes (docs/54 §5)."""
+    request.getfixturevalue(mode)
     machine = MachineEtats()
     cfg = _config(tmp_path)
     fenetre = FenetrePrincipale(machine, cfg)
     tray = IconeTray(machine, cfg, fenetre_principale=fenetre)
     libelles = [a.text() for a in tray._menu.actions() if a.text()]
     assert libelles == [
-        "Démarrer Dictée", "Démarrer Réunion", "Démarrer Journal",
+        "Démarrer Réunion",
         "Ouvrir debriefMeet", "Préférences…",
         "Exporter le diagnostic…", "Quitter",
     ]
@@ -201,39 +208,6 @@ def test_clic_droit_affiche_le_menu(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(tray._menu, "popup", lambda pos: appels.append(pos))
     tray._on_activation(QSystemTrayIcon.ActivationReason.Context)
     assert len(appels) == 1
-
-
-# ── Mode distant (docs/45) ───────────────────────────────────────────────────
-
-def test_distant_menu_sans_dictee_ni_journal(qapp, tmp_path, mode_distant):
-    machine = MachineEtats()
-    cfg = _config(tmp_path)
-    fenetre = FenetrePrincipale(machine, cfg)
-    try:
-        tray = IconeTray(machine, cfg, fenetre_principale=fenetre)
-        libelles = [a.text() for a in tray._menu.actions() if a.text()]
-        assert libelles == [
-            "Démarrer Réunion", "Ouvrir debriefMeet", "Préférences…",
-            "Exporter le diagnostic…", "Quitter",
-        ]
-        assert set(tray._actions_modes) == {Mode.REUNION}
-    finally:
-        fenetre._recording_controller._timer.stop()
-
-
-def test_distant_actualiser_libelles_survit_a_un_mode_absent(qapp, tmp_path, mode_distant):
-    """Un `--toggle` d'un raccourci bureau resté d'une install complète amène
-    Mode.DICTEE : la table 4×6 d'origine lèverait KeyError ici."""
-    machine = MachineEtats()
-    cfg = _config(tmp_path)
-    fenetre = FenetrePrincipale(machine, cfg)
-    try:
-        tray = IconeTray(machine, cfg, fenetre_principale=fenetre)
-        tray._actualiser_libelles(Mode.DICTEE)
-        assert tray._actions_modes[Mode.REUNION].text() == "Démarrer Réunion"
-        assert not tray._actions_modes[Mode.REUNION].isEnabled()
-    finally:
-        fenetre._recording_controller._timer.stop()
 
 
 # ── Intégration GNOME : le menu doit être ATTACHÉ sous Linux ──────────────────

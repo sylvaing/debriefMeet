@@ -37,11 +37,14 @@ def _garantir_stdio() -> None:
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="debriefMeet",
-        description="Transcription vocale locale — dictée, réunion, journal",
+        description="Transcription vocale de réunions",
     )
-    p.add_argument("--toggle", action="store_true", help="Toggle mode Dictée")
-    p.add_argument("--toggle-reunion", action="store_true", help="Toggle mode Réunion")
-    p.add_argument("--toggle-journal", action="store_true", help="Toggle mode Journal")
+    p.add_argument("--toggle-reunion", action="store_true", help="Démarrer/arrêter une réunion")
+    # Anciennes commandes de la Dictée et du Journal, retirés (docs/54 §5) : toujours
+    # acceptées pour qu'un raccourci bureau créé avant ne sorte pas en erreur
+    # d'argparse, puis ignorées par `executer_commande_ipc`. Masquées de l'aide.
+    p.add_argument("--toggle", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--toggle-journal", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--list-devices", action="store_true", help="Lister les périphériques audio")
     p.add_argument("--version", action="store_true", help="Afficher la version")
     return p
@@ -57,6 +60,28 @@ def _commande_depuis_args(args: argparse.Namespace) -> str | None:
     if args.list_devices:
         return "list-devices"
     return None
+
+
+#: Commandes IPC de la Dictée et du Journal, retirés (docs/54 §5).
+COMMANDES_RETIREES = ("toggle", "toggle-journal")
+
+
+def executer_commande_ipc(machine, cmd: str, logger) -> None:
+    """Applique une commande reçue par IPC (ou passée au lancement).
+
+    `--toggle` et `--toggle-journal` peuvent encore arriver d'un raccourci bureau
+    créé avant le retrait de la Dictée et du Journal (docs/54 §5) : ils sont ignorés
+    **dans tous les modes**, silencieusement pour l'utilisateur (une ligne INFO pour
+    le diagnostic). Surtout ne pas les traiter en commande inconnue « bruyante », ni
+    les rabattre sur la réunion : un raccourci « Dictée » qui démarrerait un
+    enregistrement de réunion serait pire que l'absence d'effet.
+    """
+    if cmd in COMMANDES_RETIREES:
+        logger.info("Commande IPC %r retirée (Dictée/Journal, docs/54) — ignorée", cmd)
+    elif cmd == "toggle-reunion":
+        machine.toggle_reunion()
+    else:
+        logger.warning("Commande IPC inconnue : %r", cmd)
 
 
 def _relais_interprete_figee() -> bool:
@@ -227,40 +252,15 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     # Machine à états
     machine = MachineEtats()
 
-    from pathlib import Path
     from debrief_meet.platform.factory import creer_adaptateurs
-    from debrief_meet.core.dictee import OrchestrateurDictee
 
     adaptateurs = creer_adaptateurs()
     # Préchargement du modèle déplacé après l'affichage du tray (cf. plus bas) : au 1er
     # lancement, on télécharge avec une fenêtre de progression au lieu d'un gel silencieux.
-    # Dictée et Journal n'existent pas en mode distant (docs/45) : aucun moteur local.
-    orch_dictee = OrchestrateurDictee(
-        machine=machine,
-        micro=adaptateurs.micro,
-        moteur=adaptateurs.moteur,
-        presse_papiers=adaptateurs.presse_papiers,
-        config=config,
-    ) if mode_transcription.avec_dictee_journal() else None
 
     # Câblage commandes IPC
     def _executer_commande(cmd: str) -> None:
-        # Le garde de mode est une question de justesse, pas de rangement : `--toggle`
-        # peut encore arriver d'un raccourci bureau créé quand le mode était « local »,
-        # après une bascule en « distant ». Sans lui, `MachineEtats` basculerait en
-        # Mode.DICTEE sans orchestrateur à l'écoute — rien n'enregistre, le tray ne
-        # rougit pas, et le mode Réunion reste ensuite refusé : verrouillage silencieux
-        # de la seule fonctionnalité de l'app.
-        if cmd in ("toggle", "toggle-journal") and not mode_transcription.avec_dictee_journal():
-            logger.warning("Commande IPC %r indisponible en mode distant — ignorée", cmd)
-        elif cmd == "toggle":
-            machine.toggle_dictee()
-        elif cmd == "toggle-reunion":
-            machine.toggle_reunion()
-        elif cmd == "toggle-journal":
-            machine.toggle_journal()
-        else:
-            logger.warning("Commande IPC inconnue : %r", cmd)
+        executer_commande_ipc(machine, cmd, logger)
 
     serveur_ipc.commande_recue.connect(_executer_commande)
 
@@ -302,15 +302,6 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
         surveillant=surveillant,
         processeur_aec=processeur_aec,
     )
-
-    from debrief_meet.core.journal import OrchestrateurJournal
-    orch_journal = OrchestrateurJournal(
-        machine=machine,
-        micro=adaptateurs.micro,
-        moteur=adaptateurs.moteur,
-        dossier_journal=Path(config.get("dossier_journal")),
-        config=config,
-    ) if mode_transcription.avec_dictee_journal() else None
 
     # Gestionnaire de diarization persistant (survit à l'ouverture/fermeture de l'Historique).
     from debrief_meet.ui.gestionnaire_diarization import GestionnaireDiarization
@@ -415,18 +406,10 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     arbitre_etat.suivre_gestionnaire(gestionnaire_diar, "jobs_locaux")
     arbitre_etat.suivre_gestionnaire(gestionnaire_cr_mistral, "cr_mistral")
 
-    orchestrateurs = [o for o in (orch_dictee, orch_reunion, orch_journal) if o is not None]
-    for orch in orchestrateurs:
-        arbitre_etat.suivre_orchestrateur(orch)
+    arbitre_etat.suivre_orchestrateur(orch_reunion)
     orch_reunion.micro_perdu.connect(tray.notifier_micro_perdu)
     orch_reunion.micro_retabli.connect(tray.notifier_micro_retabli)
     orch_reunion.micro_muet.connect(tray.notifier_micro_muet)
-    # `rien_entendu` n'existe que sur Dictée et Journal — connexions individuelles, une
-    # boucle aveugle sur `orchestrateurs` lèverait sur OrchestrateurReunion.
-    if orch_dictee is not None:
-        orch_dictee.rien_entendu.connect(tray.notifier_rien_entendu)
-    if orch_journal is not None:
-        orch_journal.rien_entendu.connect(tray.notifier_rien_entendu)
 
     # Tray affiché → on (télé)charge le modèle : fenêtre de progression si absent du
     # cache (1er lancement), sinon préchargement silencieux des workers.
@@ -445,10 +428,6 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     # 2. puis terminer le moteur (tue les sous-processus Metal seulement quand ils sont libres)
     app.aboutToQuit.connect(adaptateurs.raccourcis.desactiver_tous)
     app.aboutToQuit.connect(orch_reunion.terminer)
-    if orch_journal is not None:
-        app.aboutToQuit.connect(orch_journal.terminer)
-    if orch_dictee is not None:
-        app.aboutToQuit.connect(orch_dictee.terminer)
     app.aboutToQuit.connect(gestionnaire_diar.terminer)  # attend le job avant de tuer le moteur
     app.aboutToQuit.connect(gestionnaire_cr_mistral.terminer)  # attend son éventuel job réseau
     app.aboutToQuit.connect(synchro_bluemind.terminer)
@@ -459,7 +438,7 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     if adaptateurs.moteur is not None:
         app.aboutToQuit.connect(adaptateurs.moteur.terminer)
 
-    # Commande initiale (ex: --toggle sans instance existante)
+    # Commande initiale (ex: --toggle-reunion sans instance existante)
     if commande_initiale:
         from PySide6.QtCore import QTimer
         QTimer.singleShot(100, lambda: _executer_commande(commande_initiale))

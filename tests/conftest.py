@@ -52,7 +52,7 @@ def sounddevice_dispo():
 @pytest.fixture
 def mode_local(monkeypatch):
     """Épingle le mode local — pour les tests dont le SUJET est une fonctionnalité
-    absente en distant (moteur local, diarization, Dictée/Journal)."""
+    absente en distant (moteur local, diarization)."""
     _forcer_mode(monkeypatch, "local")
 
 
@@ -89,18 +89,16 @@ def _arret_propre_orchestrateurs(monkeypatch):
     ce thread enfant pendant qu'il tourne → « QThread: Destroyed while thread
     is still running » → abort de l'interpréteur (flakiness ~50 %).
 
-    Correctif : on patche le __init__ des trois orchestrateurs pour les
+    Correctif : on patche le __init__ de l'orchestrateur (Réunion — seul depuis le
+    retrait de la Dictée et du Journal, docs/54 §5) pour les
     enregistrer à leur création. La liste les maintient en vie jusqu'au
     teardown, où terminer() joint proprement chaque thread. En production ce
     rôle est tenu par aboutToQuit → terminer().
     """
-    try:
-        from debrief_meet.core.dictee import OrchestrateurDictee
-        from debrief_meet.core.journal import OrchestrateurJournal
-        from debrief_meet.core.reunion import OrchestrateurReunion
-    except ImportError:
-        yield
-        return
+    # Import direct, sans repli sur ImportError : un import cassé ici désactivait
+    # silencieusement ce garde-fou pour TOUTE la suite (c'est ce qu'aurait fait le
+    # retrait de core/dictee.py et core/journal.py sous l'ancien try/except).
+    from debrief_meet.core.reunion import OrchestrateurReunion
 
     instances: list = []
 
@@ -113,8 +111,7 @@ def _arret_propre_orchestrateurs(monkeypatch):
 
         return _init
 
-    for cls in (OrchestrateurDictee, OrchestrateurReunion, OrchestrateurJournal):
-        monkeypatch.setattr(cls, "__init__", _enregistreur(cls))
+    monkeypatch.setattr(OrchestrateurReunion, "__init__", _enregistreur(OrchestrateurReunion))
 
     yield
 

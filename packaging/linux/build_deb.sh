@@ -71,7 +71,7 @@ Installed-Size: $TAILLE_KO
 Depends: ffmpeg, libportaudio2, pulseaudio-utils, libxcb-cursor0, libgtk-3-0t64, adwaita-icon-theme
 Section: sound
 Priority: optional
-Description: Transcription vocale de réunions (dictée, réunion, journal)
+Description: Transcription vocale de réunions
  Enregistre les réunions (micro + son système via PipeWire), transcrit et
  produit des comptes rendus via l'API Mistral. Les transcriptions vivent dans
  ~/Documents/debriefMeet et survivent à la désinstallation.

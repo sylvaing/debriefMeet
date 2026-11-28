@@ -15,34 +15,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class EcrivainJournal:
-    """Écrit des entrées horodatées dans un fichier journal append-only (§12.2)."""
-
-    def __init__(self, dossier: Path) -> None:
-        self._dossier = dossier
-
-    def ajouter_entree(self, texte: str, horodatage: datetime | None = None) -> Path:
-        now = horodatage or datetime.now()
-        chemin = self._dossier / now.strftime("%Y-%m-%d.md")
-        self._dossier.mkdir(parents=True, exist_ok=True)
-
-        avec_entete = not chemin.exists()
-        with chemin.open("a", encoding="utf-8") as f:
-            if avec_entete:
-                f.write(f"# Activités — {now.strftime('%Y-%m-%d')}\n\n")
-            f.write(f"## {now.strftime('%H:%M')}\n\n{texte.strip()}\n\n---\n\n")
-        return chemin
-
-
-def lister_enregistrements(dossier: Path) -> list[Path]:
-    """Entrées de journal (`AAAA-MM-JJ.md`, à plat), triées du plus récent au plus
-    ancien. Le layout réunion (1 dossier/réunion, docs/43) utilise `lister_reunions` —
-    le journal reste un simple fichier par jour, sans dérivés à exclure."""
-    if not dossier.exists():
-        return []
-    return sorted(dossier.glob("*.md"), reverse=True)
-
-
 def lister_reunions(dossier: Path) -> list[Path]:
     """`transcription.md` de chaque sous-dossier de réunion (docs/43), triés du plus
     récent au plus ancien (tri lexical sur le nom de dossier = chronologique, le
@@ -155,8 +127,8 @@ def nom_dossier_reunion(debut: datetime, titre: str | None = None) -> str:
 
 def date_heure_reunion(md: Path) -> datetime | None:
     """Date+heure de début déduites du **nom du dossier parent**
-    (`AAAA-MM-JJ_HH-MM-SS[_slug]`) ; None si le nom ne suit pas ce schéma (ex. une
-    entrée de journal `AAAA-MM-JJ.md`, qui n'a pas de dossier dédié).
+    (`AAAA-MM-JJ_HH-MM-SS[_slug]`) ; None si le nom ne suit pas ce schéma (ex. un
+    fichier `.md` à plat, sans dossier de réunion dédié).
 
     Le motif n'est pas ancré en fin : un éventuel compteur de collision (`-2`, `-3`…
     ajouté en toute fin de nom, §2.2) est simplement ignoré."""
@@ -264,25 +236,6 @@ def titre_reunion(md: Path) -> str | None:
         if _MOTIF_DATE_HEURE.match(reste):
             return None
     return contenu or None
-
-
-def apercu_journal(md: Path, longueur: int = 80) -> str:
-    """Aperçu court de la dernière entrée d'un fichier journal (colonne « note » de
-    l'Historique, refonte design) — dernière ligne de texte utile, sans `#`/`##`/`---`."""
-    try:
-        texte = md.read_text(encoding="utf-8")
-    except OSError:
-        return ""
-    lignes_utiles = [
-        ligne.strip() for ligne in texte.splitlines()
-        if ligne.strip() and not ligne.startswith("#") and ligne.strip() != "---"
-    ]
-    if not lignes_utiles:
-        return ""
-    apercu = lignes_utiles[-1]
-    if len(apercu) > longueur:
-        apercu = apercu[: longueur - 1].rstrip() + "…"
-    return apercu
 
 
 def definir_titre(md: Path, titre: str) -> None:

@@ -93,44 +93,49 @@ def test_dossier_edite_persiste(qapp, tmp_path):
 def test_raccourci_valide_persiste(qapp, tmp_path):
     cfg = _config(tmp_path)
     vue = PreferencesView(cfg)
-    vue._edits_raccourcis["raccourci_dictee"].setKeySequence(QKeySequence.fromString("Ctrl+Alt+X"))
-    assert cfg.get("raccourci_dictee") == "Ctrl+Alt+X"
-
-
-def test_raccourci_doublon_refuse_et_revert(qapp, tmp_path, monkeypatch):
-    monkeypatch.setattr(pv_module.dialogues, "avertir", lambda *a, **k: None)
-    cfg = _config(tmp_path)
-    vue = PreferencesView(cfg)
-    valeur_avant = cfg.get("raccourci_dictee")
-    vue._edits_raccourcis["raccourci_dictee"].setKeySequence(
-        QKeySequence.fromString(cfg.get("raccourci_reunion")))
-    assert cfg.get("raccourci_dictee") == valeur_avant
+    vue._edits_raccourcis["raccourci_reunion"].setKeySequence(QKeySequence.fromString("Ctrl+Alt+X"))
+    assert cfg.get("raccourci_reunion") == "Ctrl+Alt+X"
 
 
 def test_raccourci_sans_modificateur_refuse(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(pv_module.dialogues, "avertir", lambda *a, **k: None)
     cfg = _config(tmp_path)
     vue = PreferencesView(cfg)
-    valeur_avant = cfg.get("raccourci_dictee")
-    vue._edits_raccourcis["raccourci_dictee"].setKeySequence(QKeySequence.fromString("D"))
-    assert cfg.get("raccourci_dictee") == valeur_avant
+    valeur_avant = cfg.get("raccourci_reunion")
+    vue._edits_raccourcis["raccourci_reunion"].setKeySequence(QKeySequence.fromString("D"))
+    assert cfg.get("raccourci_reunion") == valeur_avant
 
 
 def test_raccourci_vide_desactive(qapp, tmp_path):
     cfg = _config(tmp_path)
     vue = PreferencesView(cfg)
-    vue._edits_raccourcis["raccourci_dictee"].setKeySequence(QKeySequence())
-    assert cfg.get("raccourci_dictee") == ""
+    vue._edits_raccourcis["raccourci_reunion"].setKeySequence(QKeySequence())
+    assert cfg.get("raccourci_reunion") == ""
+
+
+def test_un_seul_editeur_de_raccourci_reunion(qapp, tmp_path):
+    """Dictée et Journal retirés (docs/54 §5) : plus leurs éditeurs de raccourci."""
+    vue = PreferencesView(_config(tmp_path))
+    assert list(vue._edits_raccourcis) == ["raccourci_reunion"]
+
+
+def test_plus_de_dossier_journal(qapp, tmp_path):
+    vue = PreferencesView(_config(tmp_path))
+    assert not hasattr(vue, "_edit_dossier_journal")
+    from PySide6.QtWidgets import QLabel
+    libelles = {l.text() for l in vue.findChildren(QLabel)}
+    assert "Journal" not in libelles and "JOURNAL" not in libelles
+    assert not any("Dictée" in t for t in libelles)
 
 
 def test_reinitialiser_restaure_les_defauts(qapp, tmp_path):
     from debrief_meet.core.raccourcis import ACTIONS
     cfg = _config(tmp_path)
     vue = PreferencesView(cfg)
-    vue._edits_raccourcis["raccourci_dictee"].setKeySequence(QKeySequence.fromString("Ctrl+Alt+X"))
+    vue._edits_raccourcis["raccourci_reunion"].setKeySequence(QKeySequence.fromString("Ctrl+Alt+X"))
     vue._reinitialiser_raccourcis()
     defauts = {cle: defaut for cle, defaut, _n in ACTIONS}
-    assert cfg.get("raccourci_dictee") == defauts["raccourci_dictee"]
+    assert cfg.get("raccourci_reunion") == defauts["raccourci_reunion"]
 
 
 def test_appliquer_avertit_si_raccourci_refuse(qapp, tmp_path, monkeypatch):
@@ -138,7 +143,7 @@ def test_appliquer_avertit_si_raccourci_refuse(qapp, tmp_path, monkeypatch):
     appels = []
     monkeypatch.setattr(pv_module.dialogues, "avertir", lambda *a, **k: appels.append(a))
     vue = PreferencesView(cfg, reappliquer_raccourcis=lambda: ["Ctrl+Alt+X"])
-    vue._edits_raccourcis["raccourci_dictee"].setKeySequence(QKeySequence.fromString("Ctrl+Alt+X"))
+    vue._edits_raccourcis["raccourci_reunion"].setKeySequence(QKeySequence.fromString("Ctrl+Alt+X"))
     assert appels
 
 

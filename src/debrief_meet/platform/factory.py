@@ -225,9 +225,8 @@ def _linux() -> Adaptateurs:
 
     # Raccourcis globaux : hors v1 (décision L2). Ubuntu 26.04 est en GNOME Wayland
     # par défaut, où `XGrabKey` ne fonctionne pas ; la voie propre est le portail XDG
-    # `org.freedesktop.portal.GlobalShortcuts`. En mode distant, dictée et journal
-    # sont de toute façon désactivés — seul le toggle réunion perd son raccourci, et
-    # le tray le couvre.
+    # `org.freedesktop.portal.GlobalShortcuts`. Seul le toggle réunion perd son
+    # raccourci (l'unique raccourci global de l'app, docs/54 §5), et le tray le couvre.
     logger.info("Raccourcis globaux non implémentés sur Linux (docs/49 L2 : "
                 "Wayland, reportés au portail XDG) — actions disponibles au tray")
 

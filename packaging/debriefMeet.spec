@@ -167,7 +167,7 @@ app = BUNDLE(
         "LSUIElement": True,  # app barre de menus, pas d'icône Dock
         "NSHighResolutionCapable": True,
         "NSMicrophoneUsageDescription":
-            "debriefMeet transcrit votre voix localement (dictée, réunion, journal).",
+            "debriefMeet enregistre votre voix pour transcrire vos réunions.",
         "NSAudioCaptureUsageDescription":
             "debriefMeet capture l'audio des participants pour transcrire vos réunions.",
     },

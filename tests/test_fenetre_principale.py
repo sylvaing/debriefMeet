@@ -5,8 +5,6 @@ import pytest
 from debrief_meet.core.config import Config
 from debrief_meet.core.modes import EtatVisuel, MachineEtats, Mode
 from debrief_meet.ui.fenetre_principale import (
-    PAGE_DICTEE,
-    PAGE_JOURNAL,
     PAGE_PREFERENCES,
     PAGE_REUNION,
     FenetrePrincipale,
@@ -16,7 +14,6 @@ from debrief_meet.ui.fenetre_principale import (
 def _config(tmp_path):
     cfg = Config(chemin=tmp_path / "config.json")
     cfg.set("dossier_reunions", str(tmp_path / "r"))
-    cfg.set("dossier_journal", str(tmp_path / "j"))
     return cfg
 
 
@@ -37,25 +34,15 @@ def fen(qapp, machine, tmp_path):
     fenetre._recording_controller._timer.stop()
 
 
-def test_quatre_pages(fen):
-    assert fen._pages.count() == 4
+def test_deux_pages_reunion_et_preferences(fen):
+    """Dictée et Journal retirés (docs/54 §5) : Réunion + Préférences seulement."""
+    assert fen._pages.count() == 2
+    assert not hasattr(fen, "_dictee_view") and not hasattr(fen, "_journal_view")
 
 
 def test_reunion_est_la_page_par_defaut(fen):
     assert fen._pages.currentIndex() == PAGE_REUNION
     assert fen._nav_reunion.isChecked()
-
-
-def test_nav_dictee_change_de_page(fen):
-    fen._nav_dictee.click()
-    assert fen._pages.currentIndex() == PAGE_DICTEE
-    assert fen._nav_dictee.isChecked()
-
-
-def test_nav_journal_change_de_page(fen):
-    fen._nav_journal.click()
-    assert fen._pages.currentIndex() == PAGE_JOURNAL
-    assert fen._nav_journal.isChecked()
 
 
 def test_afficher_preferences_change_de_page(fen):
@@ -91,35 +78,40 @@ def test_onglets_navigables_pendant_enregistrement(fen, machine):
     """L'enregistrement est un état global indépendant de la page affichée —
     naviguer ailleurs pendant une capture ne l'interrompt pas (CHANGELOG_v2 §6)."""
     machine.toggle_reunion()
-    fen._nav_journal.click()
-    assert fen._pages.currentIndex() == PAGE_JOURNAL
+    fen._bouton_prefs.click()
+    assert fen._pages.currentIndex() == PAGE_PREFERENCES
+    fen._nav_reunion.click()
+    assert fen._pages.currentIndex() == PAGE_REUNION
     assert machine.mode == Mode.REUNION
 
 
-# ── Mode distant (docs/45) ───────────────────────────────────────────────────
+# ── Barre de navigation : onglet Réunion seul (docs/54 §5) ─────────────────────
 
-def test_distant_deux_pages_sans_dictee_ni_journal(qapp, machine, tmp_path, mode_distant):
+@pytest.mark.parametrize("mode", ["mode_local", "mode_distant"])
+def test_seul_onglet_reunion_dans_les_deux_modes(qapp, machine, tmp_path, mode, request):
+    """Plus d'onglet Dictée ni Journal, y compris en mode local où ils existaient.
+    On constate les onglets réellement présents dans la barre, pas des attributs."""
+    from PySide6.QtWidgets import QToolButton
+
+    request.getfixturevalue(mode)
     fenetre = FenetrePrincipale(machine, _config(tmp_path))
     try:
-        assert fenetre._pages.count() == 2          # Réunion + Préférences
-        assert fenetre._dictee_view is None
-        assert fenetre._journal_view is None
-        assert fenetre._nav_dictee is None
-        assert fenetre._nav_journal is None
+        onglets = [b.text() for b in fenetre.findChildren(QToolButton, "navTab")]
+        assert onglets == ["Réunion"]
+        assert fenetre._pages.count() == 2
     finally:
         fenetre._recording_controller._timer.stop()
 
 
-def test_distant_les_pages_restantes_restent_atteignables(qapp, machine, tmp_path, mode_distant):
-    """Les constantes PAGE_* ne sont plus des index de pile : Préférences est en
-    position 1 en distant, et `afficher_preferences()` doit quand même y aller."""
+def test_les_pages_restent_atteignables_par_identifiant(qapp, machine, tmp_path):
+    """Les constantes PAGE_* sont des identifiants, pas des index de pile :
+    `afficher_preferences()` / `afficher_reunion()` passent par `_index_pages`."""
     fenetre = FenetrePrincipale(machine, _config(tmp_path))
     try:
         fenetre.afficher_preferences()
         assert fenetre._pages.currentWidget() is fenetre._preferences_view
         fenetre.afficher_reunion()
         assert fenetre._pages.currentWidget() is fenetre._reunion_view
-        assert fenetre._index_pages[PAGE_PREFERENCES] == 1
     finally:
         fenetre._recording_controller._timer.stop()
 

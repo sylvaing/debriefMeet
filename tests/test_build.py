@@ -98,8 +98,10 @@ class TestPhase1:
     def test_core_modeles_existe(self):
         assert (self.CORE / "modeles.py").exists()
 
-    def test_core_dictee_existe(self):
-        assert (self.CORE / "dictee.py").exists()
+    def test_core_dictee_et_journal_retires(self):
+        """Dictée et Journal retirés (docs/54 §5)."""
+        assert not (self.CORE / "dictee.py").exists()
+        assert not (self.CORE / "journal.py").exists()
 
     def test_macos_moteur_mlx_existe(self):
         assert (self.PLATFORM / "macos" / "moteur_mlx.py").exists()
@@ -117,7 +119,8 @@ class TestPhase1:
 
     def test_orchestrateur_cable_dans_main(self):
         main = (ROOT / "src" / "debrief_meet" / "__main__.py").read_text()
-        assert "OrchestrateurDictee" in main
+        assert "OrchestrateurReunion" in main
+        assert "OrchestrateurDictee" not in main and "OrchestrateurJournal" not in main
 
     def test_factory_macos_utilise_mlx(self):
         factory = (self.PLATFORM / "factory.py").read_text()

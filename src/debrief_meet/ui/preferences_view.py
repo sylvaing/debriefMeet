@@ -333,8 +333,7 @@ class PreferencesView(QWidget):
         lay.addWidget(self._radio_local)
         note_local = _note(
             "La transcription tourne en local (modèle Whisper, téléchargé au premier "
-            "usage) : rien ne quitte la machine, et les modes Dictée et Journal "
-            "deviennent disponibles. Demande un ordinateur récent.")
+            "usage) : rien ne quitte la machine. Demande un ordinateur récent.")
         note_local.setContentsMargins(24, 0, 0, 0)
         lay.addWidget(note_local)
 
@@ -584,10 +583,6 @@ class PreferencesView(QWidget):
         self._edit_dossier_reunions = QLineEdit(self._config.get("dossier_reunions"))
         layout.addLayout(self._bloc_dossier(
             "Réunions", self._edit_dossier_reunions, "dossier_reunions"))
-
-        self._edit_dossier_journal = QLineEdit(self._config.get("dossier_journal"))
-        layout.addLayout(self._bloc_dossier(
-            "Journal", self._edit_dossier_journal, "dossier_journal"))
 
         layout.addWidget(_note("Changer un dossier ne déplace pas les fichiers déjà produits."))
         layout.addStretch()
@@ -993,11 +988,11 @@ class PreferencesView(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(14)
 
-        # Un éditeur par action du mode courant (`raccourcis.actions()` — Dictée et
-        # Journal absentes en distant). Dict et non attributs nommés : la réinitialisation
-        # et la détection de doublon en dérivent, sans table codée en dur à re-synchroniser.
+        # Un éditeur par action de `raccourcis.ACTIONS` (Réunion seule depuis le retrait
+        # de la Dictée et du Journal, docs/54 §5). Dict et non attributs nommés : la
+        # réinitialisation en dérive, sans table codée en dur à re-synchroniser.
         self._edits_raccourcis: dict[str, QKeySequenceEdit] = {}
-        for cle, _defaut, nom in raccourcis_core.actions():
+        for cle, _defaut, nom in raccourcis_core.ACTIONS:
             edit = self._creer_edit_raccourci(cle, nom)
             self._edits_raccourcis[cle] = edit
             lay.addLayout(self._ligne_raccourci(nom, edit))
@@ -1031,12 +1026,6 @@ class PreferencesView(QWidget):
         ligne.addWidget(edit, 1)
         return ligne
 
-    def _champs_raccourcis(self) -> tuple[tuple[str, QKeySequenceEdit, str], ...]:
-        return tuple(
-            (cle, self._edits_raccourcis[cle], nom)
-            for cle, _defaut, nom in raccourcis_core.actions()
-        )
-
     def _creer_edit_raccourci(self, cle: str, nom: str) -> QKeySequenceEdit:
         edit = QKeySequenceEdit()
         edit.setFont(QFont(MONO, 14))
@@ -1064,20 +1053,6 @@ class PreferencesView(QWidget):
             self._revert_raccourci(cle, edit)
             return
 
-        # Comparaison sur la forme canonique des deux côtés : `QKeySequence.toString()`
-        # réordonne les modificateurs (ex. "Meta+Alt+Ctrl+D" → "Meta+Ctrl+Alt+D") — une
-        # comparaison texte brut contre la valeur stockée en config raterait un doublon.
-        autres = [
-            QKeySequence.fromString(self._config.get(c) or "").toString(QKeySequence.SequenceFormat.PortableText)
-            for c, e, _n in self._champs_raccourcis() if e is not edit
-        ]
-        if texte in autres:
-            dialogues.avertir(
-                self, titre="Raccourcis",
-                description=f"Le raccourci « {nom} » est déjà utilisé par une autre action.")
-            self._revert_raccourci(cle, edit)
-            return
-
         self._appliquer_raccourci(cle, texte)
 
     def _revert_raccourci(self, cle: str, edit: QKeySequenceEdit) -> None:
@@ -1100,7 +1075,7 @@ class PreferencesView(QWidget):
 
     def _reinitialiser_raccourcis(self) -> None:
         """Défauts relus dans `raccourcis.ACTIONS` — jamais re-déclarés ici."""
-        for cle, defaut, _nom in raccourcis_core.actions():
+        for cle, defaut, _nom in raccourcis_core.ACTIONS:
             self._edits_raccourcis[cle].setKeySequence(QKeySequence.fromString(defaut))
             self._appliquer_raccourci(cle, defaut)
 

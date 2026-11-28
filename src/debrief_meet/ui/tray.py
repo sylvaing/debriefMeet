@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QWidgetAction,
 )
 
-from debrief_meet.core import mode_transcription
 from debrief_meet.core.config import Config
 from debrief_meet.core.modes import EtatVisuel, MachineEtats, Mode
 from debrief_meet.ui.export_diagnostic import exporter_et_informer
@@ -39,10 +38,10 @@ _LINUX = sys.platform.startswith("linux")
 _TAILLE_ICONE_MENU = 14
 
 # mode → (libellé en cours, libellé au repos, clé de raccourci, icône, méthode de bascule)
+# Réunion seule depuis le retrait de la Dictée et du Journal (docs/54 §5) ; la table
+# reste en place jusqu'au menu à 3 états de docs/54 §4.12 (chantier 6).
 _MODES_MENU = {
-    Mode.DICTEE:  ("⏹ Arrêter Dictée",  "Démarrer Dictée",  "raccourci_dictee",  "microphone",  "toggle_dictee"),
     Mode.REUNION: ("⏹ Arrêter Réunion", "Démarrer Réunion", "raccourci_reunion", "users-three", "toggle_reunion"),
-    Mode.JOURNAL: ("⏹ Arrêter Journal", "Démarrer Journal", "raccourci_journal", "notebook",    "toggle_journal"),
 }
 
 # Couleurs des lignes du menu tray (§8.8 debriefMeet-C) : exception à la palette
@@ -175,12 +174,8 @@ class IconeTray(QSystemTrayIcon):
         menu.setObjectName("trayMenu")
         self._menu = menu
 
-        # Un item par mode disponible : Dictée et Journal n'existent pas en mode
-        # distant, faute de moteur local (docs/45).
         self._actions_modes: dict[Mode, QAction] = {}
         for mode, (_actif, repos, _cle, icone, bascule) in _MODES_MENU.items():
-            if mode is not Mode.REUNION and not mode_transcription.avec_dictee_journal():
-                continue
             action = QAction(_icone_menu(icone), repos, menu)
             action.triggered.connect(getattr(self._machine, bascule))
             # Qt masque par défaut les raccourcis dans les menus contextuels
@@ -267,9 +262,7 @@ class IconeTray(QSystemTrayIcon):
         self.setIcon(icone_wavemark_pour_etat(etat))
 
     def _actualiser_libelles(self, mode: Mode) -> None:
-        """La table 4×6 d'origine se réduisait à deux règles — et lèverait KeyError en
-        lite sur un `Mode.DICTEE` arrivé d'un raccourci bureau resté d'une install
-        complète."""
+        """La table 4×6 d'origine se réduisait à deux règles."""
         for m, action in self._actions_modes.items():
             actif, repos, _cle, _icone, _bascule = _MODES_MENU[m]
             action.setText(actif if mode is m else repos)
@@ -337,14 +330,6 @@ class IconeTray(QSystemTrayIcon):
             return
         self._derniere_notif = None
         self.showMessage("Micro rétabli", message, icone_wavemark_pour_etat(EtatVisuel.TERMINE), 8000)
-
-    # ── Notification « rien entendu » (dictée/journal muets, docs/27) ───────────
-
-    def notifier_rien_entendu(self, message: str) -> None:
-        if not self._config.get("notifications"):
-            return
-        self._derniere_notif = None
-        self.showMessage("Rien entendu", message, icone_wavemark_pour_etat(EtatVisuel.ERREUR), 8000)
 
     # ── Notification F3 — début de réunion (docs/40 §8) ─────────────────────────
 
