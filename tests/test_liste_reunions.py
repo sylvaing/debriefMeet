@@ -76,7 +76,77 @@ def test_filtre_sans_cr_vide_affiche_le_message(qapp, tmp_path):
     volet.filtres.choisir("sans_cr")
     assert volet.proxy.rowCount() == 0
     assert not volet.vide.isHidden()
-    assert "tout a son compte-rendu" in volet.vide.text()
+    assert volet.vide.titre.text() == "Tout a son compte-rendu"
+
+
+# ── États vides (docs/54 §4.10, maquettes `EtatsVides`, `RechercheVide`) ────────
+
+def test_aucune_reunion_remplace_filtres_aide_et_liste(qapp, tmp_path):
+    modele = CaptureModel(tmp_path)
+    modele.recharger()
+    volet = ListeReunions(modele)
+    assert volet.aucune_reunion()
+    assert not volet.aucune.isHidden()
+    assert volet.aucune.titre.text() == "Aucune réunion pour l'instant"
+    assert volet.filtres.isHidden() and volet.aide.isHidden() and volet.vue.isHidden()
+    assert volet.vide.isHidden()
+
+
+def test_premiere_reunion_en_cours_quitte_l_etat_vide(qapp, tmp_path):
+    """Le premier enregistrement fait apparaître la ligne « En cours » : la liste
+    revient, sans attendre de rechargement."""
+    modele = CaptureModel(tmp_path)
+    modele.recharger()
+    volet = ListeReunions(modele)
+    modele.definir_ligne_en_cours(True, 5)
+    assert not volet.aucune_reunion()
+    assert volet.aucune.isHidden() and not volet.vue.isHidden()
+
+
+def test_recherche_sans_resultat_puis_effacer(qapp, tmp_path):
+    volet, _ = _volet(tmp_path)
+    effacements = []
+    volet.effacement_recherche_demande.connect(lambda: effacements.append(True))
+    volet.definir_recherche("  portail client ")
+    assert volet.vue.isHidden() and not volet.vide.isHidden()
+    assert volet.vide.titre.text() == "Aucune réunion ne contient « portail client »"
+    assert volet.vide.texte.text() == "La recherche porte sur les titres des réunions."
+    assert volet.vide.icone.isHidden()
+    assert volet.vide.bouton.text() == "Effacer la recherche"
+    assert not volet.filtres.isHidden()                 # filtres toujours là
+    volet.vide.bouton.click()
+    assert effacements == [True]                        # la fenêtre vide le champ
+    assert volet.proxy.texte() == "" and volet.proxy.rowCount() == 3
+    assert volet.vide.isHidden() and not volet.vue.isHidden()
+
+
+def test_filtre_vide_voir_toutes_les_reunions(qapp, tmp_path):
+    _reunion(tmp_path, "2026-11-27_09-30-00", "Point", cr=True)
+    modele = CaptureModel(tmp_path)
+    modele.recharger()
+    volet = ListeReunions(modele)
+    volet.filtres.puces["sans_cr"].click()
+    assert volet.vide.texte.text() == "Aucune réunion ne reste à traiter."
+    assert volet.vide.bouton.text() == "Voir toutes les réunions"
+    assert not volet.vide.icone.isHidden()
+    volet.vide.bouton.click()
+    assert volet.filtres.filtre() == "toutes"
+    assert volet.filtres.puces["toutes"].isChecked()
+    assert volet.proxy.rowCount() == 1 and not volet.vue.isHidden()
+
+
+def test_filtre_non_associees_vide(qapp, tmp_path):
+    from debrief_meet.core.bluemind.association import Association, ecrire
+    md = _reunion(tmp_path, "2026-11-27_09-30-00", "Point")
+    ecrire(md, Association(event_uid="e", cal_uid="c", titre="Point",
+                           debut="2026-11-27T09:30:00", invites=[]))
+    modele = CaptureModel(tmp_path)
+    modele.recharger()
+    volet = ListeReunions(modele)
+    volet.filtres.choisir("non_associees")
+    assert volet.vide.titre.text() == "Toutes les réunions sont associées"
+    volet.vide.bouton.click()
+    assert volet.filtres.filtre() == "toutes" and volet.proxy.rowCount() == 1
 
 
 def test_rendu_des_lignes_sans_exception(qapp, tmp_path):

@@ -1572,7 +1572,8 @@ def test_menu_supprimer_la_reunion_efface_le_dossier(qapp, machine, tmp_path, mo
     monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *a, **k: True)
     action_par_libelle(_menu_plus(vue, md), "Supprimer la réunion").trigger()
     assert not md.parent.exists()
-    assert vue._pile_detail.currentWidget() is vue._vide
+    # Plus aucune réunion : l'état vide « Votre première réunion » (docs/54 §4.10).
+    assert vue._pile_detail.currentWidget() is vue._panneau_premiere
 
 
 def test_menu_supprimer_l_audio_garde_le_texte(qapp, machine, tmp_path, monkeypatch):
@@ -1852,7 +1853,8 @@ def test_selection_multiple_supprimer_efface_la_selection(qapp, machine, tmp_pat
     monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *a, **k: True)
     vue._panneau_selection.bouton_supprimer.click()
     assert not a.exists() and not b.exists()
-    assert vue._pile_detail.currentWidget() is vue._vide
+    # Plus aucune réunion : l'état vide « Votre première réunion » (docs/54 §4.10).
+    assert vue._pile_detail.currentWidget() is vue._panneau_premiere
 
 
 def test_selection_multiple_supprimer_l_audio(qapp, machine, tmp_path, monkeypatch):

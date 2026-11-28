@@ -11,6 +11,7 @@ from typing import Callable
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
+    QGraphicsOpacityEffect,
     QMainWindow,
     QStackedWidget,
     QToolButton,
@@ -157,6 +158,11 @@ class FenetrePrincipale(QMainWindow):
         barre.preferences_demandees.connect(self.afficher_preferences)
         barre.retour_demande.connect(self.afficher_reunion)
         barre.recherche_change.connect(self._reunion_view.definir_recherche)
+        # États vides (docs/54 §4.10) : « Effacer la recherche » vide le champ ; sans
+        # aucune réunion, la recherche est grisée.
+        self._reunion_view.recherche_effacee.connect(barre.recherche.clear)
+        self._reunion_view.aucune_reunion_change.connect(self._griser_recherche)
+        self._griser_recherche(self._reunion_view._volet.aucune_reunion())
         barre.bouton_enregistrement.demande_bascule.connect(self._machine.toggle_reunion)
 
         # Badge « Mise à jour X disponible » (docs/53) — caché tant qu'il n'y a rien ;
@@ -172,6 +178,19 @@ class FenetrePrincipale(QMainWindow):
         self._badge_maj.hide()
         barre.poser_badge_maj(self._badge_maj)
         return barre
+
+    def _griser_recherche(self, aucune_reunion: bool) -> None:
+        """Sans aucune réunion, la recherche est inactive et estompée (opacité 0,6 de
+        la maquette `EtatsVides` : la feuille de style locale du champ masquerait un
+        `:disabled` du thème)."""
+        champ = self._barre.recherche
+        champ.setEnabled(not aucune_reunion)
+        if aucune_reunion:
+            effet = QGraphicsOpacityEffect(champ)
+            effet.setOpacity(0.6)
+            champ.setGraphicsEffect(effet)
+        else:
+            champ.setGraphicsEffect(None)
 
     # ── Enregistrement (relayé par le RecordingController) ─────────────────────
 

@@ -708,6 +708,136 @@ def _rendre_chantier_8(sortie: Path, racine: Path) -> list[Path]:
     return rendus
 
 
+def _rendre_chantier_9(sortie: Path, racine: Path) -> list[Path]:
+    """Premier lancement, états vides, assistants (docs/54 §4.10, §4.15) : fenêtre
+    1280×800 vide / recherche vide / filtres vides, carte de bienvenue (760×720) et
+    assistants ouverts dedans, puis les 3 assistants seuls à chaque étape (1280×780)."""
+    from datetime import date
+
+    from PySide6.QtWidgets import QWidget
+
+    from debrief_meet.core import mode_transcription
+    from debrief_meet.core.bluemind.association import Association, ecrire
+    from debrief_meet.core.modes import MachineEtats
+    from debrief_meet.ui.assistant_bluemind import AssistantBlueMind
+    from debrief_meet.ui.assistant_diarization import AssistantDiarization
+    from debrief_meet.ui.assistant_mistral import AssistantMistral
+    from debrief_meet.ui.fenetre_principale import FenetrePrincipale
+    from debrief_meet.ui.premier_lancement import PremierLancement
+
+    rendus: list[Path] = []
+    app = QApplication.instance()
+
+    def capture(widget, nom):
+        app.processEvents()
+        chemin = sortie / f"{nom}.png"
+        widget.grab().save(str(chemin))
+        rendus.append(chemin)
+
+    def fenetre(sous: str, *, bluemind: bool = False, peupler=None):
+        cfg = _config_demo(racine / sous, mode_transcription.DISTANT)
+        dossier = Path(cfg.get("dossier_reunions"))
+        dossier.mkdir(parents=True, exist_ok=True)
+        if peupler is not None:
+            peupler(dossier)
+        if bluemind:
+            cfg.set("bluemind_url", "https://bm.votre-entreprise.fr/api")
+            cfg.set("bluemind_email", "alix@votre-entreprise.fr")
+            cfg.set("bluemind_token", "cle-demo")
+        mode_transcription.initialiser(cfg)
+        fen = FenetrePrincipale(MachineEtats(), cfg,
+                                bluemind_store=_store_c2(racine / sous) if bluemind else None)
+        fen._reunion_view._modele.definir_aujourdhui(date(2026, 11, 28))
+        fen._reunion_view.recharger()
+        fen.resize(1280, 800)
+        fen._recording_controller._timer.stop()
+        return fen, cfg
+
+    # États vides de la fenêtre
+    fen, _ = fenetre("vide")
+    capture(fen, "90_aucune_reunion")
+    fen, _ = fenetre("vide_bm", bluemind=True)
+    capture(fen, "91_aucune_reunion_bluemind_configure")
+
+    fen, _ = fenetre("recherche", peupler=_peupler_reunions)
+    fen._barre.recherche.setText("portail client")
+    capture(fen, "92_recherche_sans_resultat")
+
+    def tout_traite(dossier):
+        _peupler_reunions(dossier)
+        for md in dossier.glob("*/transcription.md"):
+            md.with_name("CR.md").write_text("**Compte-rendu**\n", encoding="utf-8")
+            ecrire(md, Association(event_uid="e", cal_uid="c", titre="", debut="", invites=[]))
+    fen, _ = fenetre("filtre", bluemind=True, peupler=tout_traite)
+    fen._reunion_view._volet.filtres.choisir("sans_cr")
+    capture(fen, "93_filtre_sans_cr_vide")
+    fen._reunion_view._volet.filtres.choisir("non_associees")
+    capture(fen, "94_filtre_non_associees_vide")
+
+    # Carte de bienvenue (premier lancement) et assistants DANS la carte
+    def bienvenue(sous):
+        cfg = _config_demo(racine / sous, mode_transcription.DISTANT)
+        cfg.set("accueil_fait", False)
+        hote = QWidget()
+        hote.resize(760, 720)
+        carte = PremierLancement(cfg, hote)
+        carte.show()
+        return hote, carte
+
+    hote, carte = bienvenue("bienvenue")
+    capture(hote, "95_bienvenue")
+    carte.champ_cle.setText("cle-demo")
+    carte._sur_cle_ok("cle-demo")
+    carte._apres_assistant_bluemind()
+    capture(hote, "96_bienvenue_cle_verifiee_agenda_connecte")
+    hote, carte = bienvenue("bienvenue2")
+    carte.lien_guide.click()
+    capture(hote, "97_bienvenue_guide_mistral_dans_la_carte")
+    carte.assistant._btn_annuler.click()
+    carte.bouton_agenda.click()
+    carte.assistant.aller(2)
+    capture(hote, "98_bienvenue_agenda_bluemind_dans_la_carte")
+
+    # Assistants seuls (overlay), chaque étape
+    def assistant(fabrique, prefixe, n):
+        hote = QWidget()
+        hote.resize(1280, 780)
+        dlg = fabrique(hote)
+        dlg.show()
+        for i in range(n):
+            if i == n - 1:
+                dlg.assistant._succes = True
+            dlg.assistant.aller(i)
+            capture(hote, f"{prefixe}_{i + 1}")
+        dlg.close()
+        return dlg
+
+    cfg = _config_demo(racine / "assistants", mode_transcription.DISTANT)
+    # L'assistant Locuteurs pré-remplit le token du cache Hugging Face du POSTE : les
+    # rendus ne doivent rien lire de la machine.
+    from debrief_meet.core import diarization
+    diarization._token_hf = lambda: None
+    assistant(lambda h: AssistantMistral(cfg, h), "60_mistral_etape", 4)
+    assistant(lambda h: AssistantBlueMind(cfg, h), "70_bluemind_etape", 4)
+    assistant(lambda h: AssistantDiarization(h), "80_locuteurs_etape", 5)
+    # BlueMind, étape 3 : attente du test, puis échec
+    hote = QWidget()
+    hote.resize(1280, 780)
+    dlg = AssistantBlueMind(cfg, hote, etape=2)
+    dlg.show()
+    dlg.champ("serveur").setText("bm.votre-entreprise.fr")
+    dlg.champ("email").setText("alix@votre-entreprise.fr")
+    dlg.champ("cle").setText("cle-demo")
+    dlg.assistant._en_test = True
+    dlg.assistant._afficher_statut(dlg.assistant.etape().attente)
+    dlg.assistant._maj_navigation()
+    capture(hote, "73_bluemind_etape_3_test_en_cours")
+    dlg.assistant._test_echoue("La connexion a échoué : Authentification refusée (401) "
+                               "sur users/votre-entreprise.fr/byEmail/…")
+    capture(hote, "74_bluemind_etape_3_echec")
+    return rendus
+
+
 CHANTIERS = {
     "1": _rendre_chantier_1,
     "2": _rendre_chantier_2,
@@ -715,6 +845,7 @@ CHANTIERS = {
     "5": _rendre_chantier_5,
     "6": _rendre_chantier_6,
     "8": _rendre_chantier_8,
+    "9": _rendre_chantier_9,
 }
 
 

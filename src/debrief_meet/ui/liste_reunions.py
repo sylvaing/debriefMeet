@@ -36,6 +36,7 @@ from debrief_meet.ui.capture_model import (
     nom_icone_job,
 )
 from debrief_meet.ui.dates_fr import GROUPE_EN_COURS
+from debrief_meet.ui.etats_vides import MessageListeVide, VoletAucuneReunion
 from debrief_meet.ui.icones import icone_phosphor, icone_svg_teintee
 from debrief_meet.ui.status_pill import badge_pour_etat
 from debrief_meet.ui.theme import C, SANS, color
@@ -86,11 +87,17 @@ class ProxyReunions(QSortFilterProxyModel):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._texte = ""
+        self._texte_saisi = ""
         self._filtre = FILTRE_TOUTES
 
     def definir_texte(self, texte: str) -> None:
-        self._texte = texte.strip().casefold()
+        self._texte_saisi = texte.strip()
+        self._texte = self._texte_saisi.casefold()
         self.invalidateFilter()
+
+    def texte(self) -> str:
+        """La recherche telle que saisie (sans les espaces autour)."""
+        return self._texte_saisi
 
     def definir_filtre(self, filtre: str) -> None:
         self._filtre = filtre
@@ -334,7 +341,12 @@ _TOUCHE_SELECTION = "⌘" if sys.platform == "darwin" else "Ctrl"
 
 
 class ListeReunions(QWidget):
-    """Le volet : filtres, aide à la sélection multiple, liste."""
+    """Le volet : filtres, aide à la sélection multiple, liste — ou l'un des états
+    vides (docs/54 §4.10) : aucune réunion du tout, recherche ou filtre sans résultat."""
+
+    # « Effacer la recherche » de l'état vide : le champ vit dans la barre du haut,
+    # c'est la fenêtre qui le vide.
+    effacement_recherche_demande = Signal()
 
     def __init__(self, modele: CaptureModel, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -344,6 +356,7 @@ class ListeReunions(QWidget):
         self.setStyleSheet(
             f"QWidget#voletListe {{ background: {C.HEADER}; border-right: 1px solid {C.BORDER}; }}"
             f" QListView#listeReunions {{ background: {C.HEADER}; border: none; }}")
+        self._modele = modele
         self.proxy = ProxyReunions(self)
         self.proxy.setSourceModel(modele)
 
@@ -351,29 +364,60 @@ class ListeReunions(QWidget):
         lay.setContentsMargins(0, 0, 1, 0)
         lay.setSpacing(0)
         self.filtres = BarreFiltres(self)
-        self.filtres.filtre_change.connect(self.proxy.definir_filtre)
+        self.filtres.filtre_change.connect(self._sur_filtre)
         lay.addWidget(self.filtres)
-        aide = QLabel(f"{_TOUCHE_SELECTION}-clic ou ⇧-clic pour sélectionner plusieurs réunions", self)
-        aide.setStyleSheet(f"color: {C.INK600}; font-size: 12px; padding: 2px {_MARGE_X}px 6px;")
-        lay.addWidget(aide)
+        self.aide = QLabel(f"{_TOUCHE_SELECTION}-clic ou ⇧-clic pour sélectionner plusieurs réunions", self)
+        self.aide.setStyleSheet(f"color: {C.INK600}; font-size: 12px; padding: 2px {_MARGE_X}px 6px;")
+        lay.addWidget(self.aide)
         self.vue = VueListeReunions(self)
         self.vue.setModel(self.proxy)
         lay.addWidget(self.vue, 1)
-        self.vide = QLabel("", self)
-        self.vide.setWordWrap(True)
-        self.vide.setStyleSheet(f"color: {C.INK600}; font-size: 14px; padding: 24px {_MARGE_X}px;")
+        self.vide = MessageListeVide(self)
+        self.vide.action.connect(self._sur_action_vide)
         self.vide.hide()
-        lay.addWidget(self.vide)
-        self.proxy.layoutChanged.connect(self._maj_vide)
-        self.proxy.modelReset.connect(self._maj_vide)
-        self.proxy.rowsInserted.connect(self._maj_vide)
-        self.proxy.rowsRemoved.connect(self._maj_vide)
+        lay.addWidget(self.vide, 1)
+        self.aucune = VoletAucuneReunion(self)
+        self.aucune.hide()
+        lay.addWidget(self.aucune, 1)
+        for signal in (self.proxy.layoutChanged, self.proxy.modelReset,
+                       self.proxy.rowsInserted, self.proxy.rowsRemoved):
+            signal.connect(self._maj_vide)
+        self._maj_vide()
+
+    # ── Recherche et filtre ────────────────────────────────────────────────────
+
+    def definir_recherche(self, texte: str) -> None:
+        self.proxy.definir_texte(texte)
+        self._maj_vide()
+
+    def _sur_filtre(self, filtre: str) -> None:
+        self.proxy.definir_filtre(filtre)
+        self._maj_vide()
+
+    def _sur_action_vide(self) -> None:
+        if self.proxy.texte():
+            self.definir_recherche("")
+            self.effacement_recherche_demande.emit()
+        else:
+            self.filtres.choisir(FILTRE_TOUTES)
+
+    # ── États vides (docs/54 §4.10) ────────────────────────────────────────────
+
+    def aucune_reunion(self) -> bool:
+        """Aucune réunion du tout (ni enregistrement en cours) : l'état « après
+        installation », indépendant de la recherche et du filtre."""
+        return self._modele.rowCount() == 0
 
     def _maj_vide(self, *_args) -> None:
-        """Message minimal quand le filtre ne laisse rien (les états vides soignés
-        sont le chantier 9, docs/54 §4.10)."""
-        if self.proxy.rowCount() == 0 and self.proxy.filtre() == FILTRE_SANS_CR:
-            self.vide.setText("Rien à traiter : tout a son compte-rendu.")
-            self.vide.show()
-        else:
-            self.vide.hide()
+        aucune = self.aucune_reunion()
+        sans_resultat = not aucune and self.proxy.rowCount() == 0
+        if sans_resultat:
+            if self.proxy.texte():
+                self.vide.afficher_recherche(self.proxy.texte())
+            else:
+                self.vide.afficher_filtre(self.proxy.filtre())
+        self.aucune.setVisible(aucune)
+        self.filtres.setVisible(not aucune)
+        self.aide.setVisible(not aucune)
+        self.vue.setVisible(not aucune and not sans_resultat)
+        self.vide.setVisible(sans_resultat)

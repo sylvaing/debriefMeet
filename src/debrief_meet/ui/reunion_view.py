@@ -77,6 +77,8 @@ from debrief_meet.ui.panneau_reunion import (
 )
 from debrief_meet.ui.panneau_enregistrement import DetailEnregistrement, PanneauEnregistrement
 from debrief_meet.ui.panneau_selection import ElementSelection, PanneauSelection
+from debrief_meet.ui.etats_vides import PanneauPremiereReunion
+from debrief_meet.ui.raccourci_lisible import icone_systeme, raccourci_reunion
 from debrief_meet.ui.status_pill import HistoryState, badge_pour_etat
 from debrief_meet.ui.theme import C
 
@@ -96,7 +98,7 @@ _RACCOURCI_SUPPRIMER_LISIBLE = "⌫" if sys.platform == "darwin" else QKeySequen
 # reste une, les locuteurs sont « détectés », pas encore nommés. « Moi » est un vrai nom.
 _MOTIF_LOCUTEUR_GENERIQUE = re.compile(r"^(Présent|Distant|Locuteur)\s+\d+$")
 
-_PAGE_VIDE, _PAGE_DETAIL, _PAGE_SELECTION, _PAGE_ENREGISTREMENT = range(4)
+_PAGE_VIDE, _PAGE_DETAIL, _PAGE_SELECTION, _PAGE_ENREGISTREMENT, _PAGE_PREMIERE = range(5)
 
 # « Ouvrir la console Mistral ↗ » d'un 402 : la même console que l'assistant.
 URL_CONSOLE_MISTRAL = "https://console.mistral.ai"
@@ -153,6 +155,12 @@ class ReunionView(QWidget):
     # Une réunion vient d'être ouverte (sélection d'une seule ligne) — l'icône de tray
     # retire alors sa pastille « à voir » / « en échec » (docs/54 §4.12).
     reunion_ouverte = Signal(object)  # Path du transcription.md
+    # « Effacer la recherche » de l'état vide (docs/54 §4.10) : le champ vit dans la
+    # barre du haut, la fenêtre le vide.
+    recherche_effacee = Signal()
+    # Vrai tant qu'il n'existe aucune réunion (état « après installation ») : la
+    # fenêtre grise alors la recherche, qui n'aurait rien à chercher.
+    aucune_reunion_change = Signal(bool)
 
     def __init__(
         self,
@@ -206,6 +214,7 @@ class ReunionView(QWidget):
         layout.setSpacing(0)
 
         self._volet = ListeReunions(self._modele, self)
+        self._volet.effacement_recherche_demande.connect(self.recherche_effacee)
         self._proxy = self._volet.proxy
         self._liste = self._volet.vue
         # Sans BlueMind, toutes les réunions sont « non associées » : la puce ne
@@ -236,6 +245,10 @@ class ReunionView(QWidget):
         self._panneau_enr = PanneauEnregistrement(self)
         self._panneau_enr.arret_demande.connect(self._arreter_enregistrement)
         self._pile_detail.addWidget(self._panneau_enr)
+        self._panneau_premiere = PanneauPremiereReunion(self)
+        self._panneau_premiere.connecter_agenda.connect(self.ouvrir_assistant_bluemind)
+        self._pile_detail.addWidget(self._panneau_premiere)
+        self._aucune_reunion: bool | None = None
         layout.addWidget(self._pile_detail, 1)
 
         self._liste.selectionModel().selectionChanged.connect(self._sur_selection_change)
@@ -328,7 +341,7 @@ class ReunionView(QWidget):
 
     def definir_recherche(self, texte: str) -> None:
         """Recherche sur le titre (champ de la barre du haut, docs/54 §4.1)."""
-        self._proxy.definir_texte(texte)
+        self._volet.definir_recherche(texte)
 
     # ── Chargement ───────────────────────────────────────────────────────────
 
@@ -367,7 +380,9 @@ class ReunionView(QWidget):
                 row = self._modele.ligne_pour_chemin(resoudre_chemin_reunion(chemin))
             if row is not None:
                 rows.append(row)
-        if not rows and self._premier_chargement:
+        # Au premier chargement, et quand la toute première réunion apparaît (on
+        # sortait de l'état vide, docs/54 §4.10) : la plus récente est sélectionnée.
+        if not rows and (self._premier_chargement or self._aucune_reunion):
             premiere = next((r for r in range(self._modele.rowCount())
                              if self._modele.chemin_a_la_ligne(r) is not None), None)
             if premiere is not None:
@@ -424,6 +439,18 @@ class ReunionView(QWidget):
         return chemins[0] if len(chemins) == 1 else None
 
     def _rafraichir_panneau(self) -> None:
+        aucune = self._volet.aucune_reunion()
+        if aucune != self._aucune_reunion:
+            self._aucune_reunion = aucune
+            self.aucune_reunion_change.emit(aucune)
+        if aucune:
+            # État « après installation » (docs/54 §4.10) : les trois gestes, avec le
+            # raccourci RÉEL, et l'encart BlueMind tant que l'agenda n'est pas branché.
+            self._panneau_premiere.afficher(
+                raccourci=raccourci_reunion(self._config), icone=icone_systeme(article=False),
+                agenda_connecte=self._agenda_connecte())
+            self._pile_detail.setCurrentIndex(_PAGE_PREMIERE)
+            return
         chemins = self._chemins_selectionnes()
         if not chemins and self._en_cours_selectionnee():
             self._panneau_enr.afficher(self._detail_enregistrement())
@@ -740,6 +767,24 @@ class ReunionView(QWidget):
         if chemin is None or not self._bluemind_configure():
             return
         self._associer_bluemind(chemin)
+
+    def _agenda_connecte(self) -> bool:
+        """Compte BlueMind renseigné (serveur, email, clé) — lu en config, en direct :
+        l'encart de l'état vide disparaît dès qu'un assistant l'a enregistré."""
+        return all(self._config.get(cle) for cle in
+                   ("bluemind_url", "bluemind_email", "bluemind_token"))
+
+    def ouvrir_assistant_bluemind(self) -> bool:
+        """« Connecter » de l'état vide (docs/54 §4.15). Une connexion enregistrée
+        relance une synchronisation complète, puis la vue se recharge (l'encart s'en
+        va, « Associer… » apparaît). Import tardif : les tests substituent la fonction."""
+        from debrief_meet.ui import assistant_bluemind
+        synchro = self._synchro_bluemind
+        connecte = assistant_bluemind.ouvrir_assistant_bluemind(
+            self._config, self,
+            sur_connexion=synchro.reinitialiser if synchro is not None else None)
+        self.recharger()
+        return connecte
 
     def _bluemind_configure(self) -> bool:
         """L'interco est-elle utilisable ? La réplique est construite par `__main__`

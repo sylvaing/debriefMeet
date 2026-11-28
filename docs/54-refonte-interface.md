@@ -1063,3 +1063,144 @@ le coût GIL réel des lectures (raisonné, non mesuré ; à surveiller dans le 
 hors tests unitaires (tampons injectés), la fenêtre réellement affichée (offscreen).
 La docstring de `BoutonEnregistrement` (« le bandeau chrono est le chantier 8 ») est
 laissée telle quelle : `ui/barre_haut.py` est touché par le chantier 7 en parallèle.
+
+### Chantier 9 — Premier lancement, états vides, assistants dans la carte, assistant BlueMind (2026-11-28)
+
+**Livré** (§4.10, §4.15) :
+- **Normalisation de l'adresse BlueMind** (`core/bluemind/client.normaliser_url`, pure) :
+  espaces retirés, schéma absent → `https://`, requête et fragment retirés, chemin d'une
+  page du webmail (`/webmail/…`) **remplacé** par `/api`, chemin contenant un segment
+  `api` tronqué juste après lui (préfixe de reverse proxy conservé), slash final retiré.
+  `valider_url` l'applique et ne refuse plus que l'adresse vide ou sans hôte : **le
+  client** (`ClientBlueMind`) l'applique à toute URL, donc aussi à une URL enregistrée
+  sans `/api` depuis les Préférences ou avant ce chantier. Le point de sauvegarde des
+  Préférences est dans `preferences_view.py` (pas dans `core`) : **non touché**, la
+  normalisation au point d'usage suffit. L'assistant, lui, enregistre la forme
+  normalisée et l'affiche dans le champ avant de tester.
+- **Gabarit unique** `ui/assistant_etape.py` : `Etape`/`Champ` (dataclasses) +
+  `CorpsAssistant` (QWidget : « titre · Étape N sur M » + segments, illustration 436 px,
+  titre, texte, bouton lien ↗, champs avec aide, ligne d'état ; pied Annuler à gauche ·
+  Précédent · Suivant/action ; la dernière étape est le **succès**, refusée par
+  `aller()` sans test réussi) ; `FenetreAssistant` = la coquille overlay
+  (`CarteFlottante` 520 px, « Terminer » = accept, « Annuler » = reject, attributs du
+  corps lisibles sur la fenêtre). Flux de la maquette : l'action (« Vérifier et
+  enregistrer », « Tester et enregistrer », « Vérifier et télécharger ») **reste sur
+  l'étape** avec l'attente en bleu, avance au succès, affiche l'erreur en rouge sur
+  l'étape en cas d'échec (le même bouton réessaie). Entrée dans un champ = l'action.
+- **Mistral** (`CorpsAssistantMistral` / `AssistantMistral`, `ETAPE_CLE` inchangé) et
+  **Locuteurs** (`CorpsAssistantDiarization` / `AssistantDiarization`) portés sur le
+  gabarit, illustrations conservées, libellés de la maquette `Assistants`.
+- **Assistant BlueMind** (nouveau, `ui/assistant_bluemind.py`) : 1. Ouvrir votre
+  compte (bouton « Ouvrir le webmail » vers l'hôte connu) → 2. Créer une clé API → 3.
+  serveur + email + clé, « Tester et enregistrer » via le vrai `TesteurConnexionBlueMind`
+  en QThread → « Agenda connecté ». N'écrit `bluemind_url`/`_email`/`_token` qu'après
+  un test réussi, puis appelle `sur_connexion`. Illustrations SVG schématiques
+  `bluemind_etape_1/2/4.svg` dans le style des `mistral_etape_*`.
+  **Pour la fusion (Préférences › BlueMind)** :
+  `from debrief_meet.ui.assistant_bluemind import ouvrir_assistant_bluemind, ETAPE_CONNEXION`
+  puis `ouvrir_assistant_bluemind(config, self, sur_connexion=<reset sync>)` → `bool`
+  (True = connexion testée et enregistrée ; à la suite, relire les 3 champs depuis la
+  config). Échec de « Tester » : même appel avec `etape=ETAPE_CONNEXION`.
+  `sur_connexion` : `bluemind_reinitialiser_sync` (une connexion nouvelle invalide la
+  réplique, comme un changement d'URL/email dans les Préférences).
+- **Premier lancement** refait (`ui/premier_lancement.py`, maquette `Bienvenue`, carte
+  560 px) : 1. clé Mistral (requise — champ, « Vérifier », « Pas encore de clé ? Me
+  guider pas à pas (3 minutes). », note de confidentialité) ; 2. agenda BlueMind
+  (facultatif, « Connecter mon agenda… » → « ✓ Agenda connecté (email) » + « Modifier la
+  connexion… ») ; rappel « Pour démarrer une réunion : <raccourci réel> ou l'icône de la
+  barre de menus. » ; « Commencer » ; lien « Je préfère transcrire sur cet ordinateur,
+  sans envoi ». Les deux assistants s'ouvrent **dans la carte** (le corps de l'assistant
+  remplace l'accueil, « Retour » y revient, Échap aussi). Invariant docs/45 tenu :
+  `accueil_fait` posé à toutes les sorties, `__main__` inchangé (`initialiser` après).
+- **États vides** (`ui/etats_vides.py`) : volet « Aucune réunion pour l'instant »
+  (remplace filtres, aide et liste) + panneau « Votre première réunion » (3 gestes,
+  raccourci **réel** `raccourci_reunion` rendu par Qt en notation native, « icône de la
+  barre de menus / zone de notification / barre supérieure » selon l'OS) + encart
+  « Connectez votre agenda BlueMind » tant que serveur/email/clé ne sont pas tous en
+  config → `ReunionView.ouvrir_assistant_bluemind()` (resynchro complète au succès,
+  l'encart disparaît) ; recherche sans résultat « Aucune réunion ne contient « … » » +
+  « Effacer la recherche » (vide aussi le champ de la barre, via
+  `ReunionView.recherche_effacee`) ; filtre vide « Tout a son compte-rendu » / « Toutes
+  les réunions sont associées » + « Voir toutes les réunions ». Recherche **grisée**
+  (inactive + opacité 0,6) tant qu'il n'existe aucune réunion. La toute première réunion
+  apparue est sélectionnée d'office (sinon le panneau tombait sur « Sélectionnez une
+  réunion… »).
+- `scripts/rendu_refonte.py --chantier 9` : 24 rendus dans
+  `.maquette-refonte/rendus/chantier-9/` (5 états vides, 4 cartes de bienvenue, 13
+  étapes d'assistants, attente et échec BlueMind). Le rendu neutralise la lecture du
+  token Hugging Face du poste.
+
+**Tests** : 2010 passed → **2076 passed**, 0 échec, 6 deselected (`not integration`).
+Nouveaux : `test_assistant_bluemind.py` (bout en bout avec le vrai testeur sous respx :
+succès qui complète `/api`, enregistre et prévient ; échec qui reste à l'étape 3 sans rien
+écrire ; champs requis sans réseau ; « Ouvrir le webmail » ; point d'entrée exposé),
+`test_etats_vides.py` (panneau première réunion, raccourci réel/modifié/désactivé, encart
+→ assistant → resynchro → encart retiré, recherche grisée, « Effacer la recherche » qui
+vide le champ de la barre), gabarit dans `test_assistant_etape.py`, normalisation
+paramétrée dans `test_bluemind_client.py` (avec/sans `/api`, slash final, schéma
+manquant, espaces, webmail, requête, port, préfixe, idempotence). Réécrits :
+`test_premier_lancement.py` (Vérifier, Commencer avec clé vérifiée / non vérifiée /
+refusée, lien local, Échap, guide et agenda **dans** la carte, Retour, Échap pendant le
+guide), le flux de test de `test_assistant_mistral.py`/`test_assistant_diarization.py`
+(attente sur l'étape, succès = étape finale, échec = même étape), le test « URL sans
+/api » du testeur (désormais complétée → succès ; l'adresse sans hôte garde le WARNING),
+2 asserts de `test_reunion_view.py` (après suppression de la dernière réunion, le
+panneau est « Votre première réunion »).
+
+**Décisions prises à revoir** :
+- **« Commencer » sans clé valide** : inactif tant que le champ est vide ; avec une clé
+  tapée mais non vérifiée, il la **vérifie d'abord** et n'ouvre l'app qu'en cas de
+  succès (refus = message, on reste). **Une clé n'est jamais enregistrée sans test
+  réussi** (avant : la clé tapée était enregistrée telle quelle). Sorties sans clé :
+  le lien local, ou Échap (= en ligne sans clé, défaut sûr de docs/45 — la clé se pose
+  ensuite dans les Préférences ou à la première demande de CR, qui ouvre l'assistant).
+  Hors ligne au premier lancement : il faut passer par Échap.
+- **Lien « sur cet ordinateur »** : bascule **immédiate** en mode local et ferme la
+  carte (pas de confirmation ; l'ancienne note « modèle Whisper ≈ 1,6 Go » a disparu
+  avec le radio).
+- **Libellé du filtre « Non associées » vide** (absent de la maquette) : « Toutes les
+  réunions sont associées » / « Chacune est reliée à son événement BlueMind. » + « Voir
+  toutes les réunions », même coche verte.
+- **« Ouvrir le webmail »** (étape 1 BlueMind) n'existe que si un serveur est déjà
+  connu (sinon aucune adresse à ouvrir) : l'étape garde son texte, sans bouton.
+- **Adresse avec un chemin** : le chemin d'une page du webmail est remplacé par `/api` ;
+  un BlueMind publié sous un préfixe doit être saisi avec son `/api` (jamais vu).
+- **Texte de succès BlueMind** : « vous serez prévenu N min avant » prend
+  `bluemind_notif_avance_min` (5 par défaut) au lieu du « 5 » écrit en dur.
+- **Mistral, étape 2** : la mention « Un tier gratuit avec limites existe… » disparaît
+  (texte de la maquette repris à l'identique).
+- **Plus de « Réessayer »** sur les assistants : le bouton d'action garde son libellé
+  après un échec (maquette) ; « Précédent » et « Annuler » sont masqués/gelés pendant un
+  test.
+- Libellés inventés : statuts « ✓ Clé vérifiée », « Clé refusée : … », « ✓ Agenda
+  connecté (email) », « Modifier la connexion… », messages de validation des champs
+  (« Collez la clé API créée à l'étape 2. », « L'adresse du serveur, l'email et la clé
+  API sont requis. »), « La connexion a échoué : … », infobulle de « Commencer » inactif.
+- Le panneau de droite d'une recherche/filtre sans résultat reste « Sélectionnez une
+  réunion pour voir son compte-rendu et sa transcription. » (la maquette ne le dessine
+  pas).
+
+**Écarts à la maquette** (rendus comparés à `EtatsVides`, `RechercheVide`, `Bienvenue`,
+`Assistants`) :
+- Champs un peu plus hauts (≈ 42 px au lieu de 38-40 : padding du thème) et boutons
+  secondaires en gras (style du thème, « Connecter mon agenda… » compris).
+- « Commencer » inactif peint en `ACCENT_SOFT` (la maquette ne montre que l'actif).
+- Coins de carte à 12 px (gabarit existant) au lieu de 16 ; la carte de bienvenue
+  garde l'ombre de `CarteFlottante`.
+- Le champ de recherche de la maquette `RechercheVide` a sa croix d'effacement : c'est
+  celle de Qt (`setClearButtonEnabled`, déjà là).
+- Succès BlueMind : SVG schématique (coche + « Agenda connecté ») dans le cadre gris des
+  autres maquettes, comme le bloc de la maquette.
+
+**Blocages / non fait** :
+- **Libellés du webmail BlueMind SUPPOSÉS** (§8 toujours ouvert) : « Préférences › Mon
+  compte », « Clés API », « Créer une clé », dessinés dans `bluemind_etape_1.svg` et
+  `bluemind_etape_2.svg` et repris dans les textes — **à relever sur un vrai serveur**
+  avant livraison, puis corriger les deux SVG et les textes de `_etapes()`.
+- **Point d'entrée Préférences › BlueMind** non branché (fichier du chantier 4) : à faire
+  à la fusion avec l'appel ci-dessus.
+- **Non vérifié** : un vrai serveur BlueMind (testeur sous respx seulement), le vrai
+  premier lancement **sans fenêtre hôte** à l'écran (carte de premier niveau qui se
+  redimensionne et se recentre entre l'accueil et l'assistant : vérifié offscreen
+  seulement — 560×561 → 560×533 → 560×561 —, rendus faits avec un hôte), le rendu natif macOS/Windows/Fusion (offscreen), la notation du raccourci
+  hors macOS (Qt `NativeText`).
