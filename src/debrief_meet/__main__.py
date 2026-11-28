@@ -407,6 +407,7 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     # sauf si la réunion est déjà sous les yeux ; retirées à son ouverture.
     arbitre_etat = ArbitreEtatVisuel(parent=app, est_affichee=fenetre.montre_reunion)
     fenetre.reunion_ouverte.connect(arbitre_etat.reunion_ouverte)
+    fenetre.reunions_listees.connect(arbitre_etat.reconcilier)
     arbitre_etat.etat_change.connect(tray.definir_etat_visuel)
     arbitre_etat.etat_change.connect(fenetre.definir_etat_visuel)
     arbitre_etat.suivre_gestionnaire(gestionnaire_diar, "jobs_locaux")

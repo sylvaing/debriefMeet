@@ -387,3 +387,108 @@ def test_redemarrer_au_repos_sans_question(qapp, machine, tmp_path, monkeypatch)
         tmp_path, machine, monkeypatch, reponse=False)
     prefs._bandeau_redemarrage.bouton.click()
     assert questions == [] and quits == [True] and redemarrage.est_demande()
+
+
+# ── 12. Pastilles orphelines d'une réunion supprimée ─────────────────────────────
+
+
+
+def test_pastille_d_une_reunion_supprimee_sans_ouverture_tombe(qapp, machine, tmp_path, monkeypatch):
+    """Câblage réel liste → arbitre (comme `__main__`) : la réunion en échec est
+    supprimée en sélection multiple sans avoir été ouverte seule."""
+    from debrief_meet.core.modes import EtatVisuel
+    from debrief_meet.ui.arbitre_etat_visuel import ArbitreEtatVisuel
+    a = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
+    b = _reunion_avec_audio(tmp_path, nom="2026-01-02_10-00-00")
+    gcr = FauxGestionnaireCRMistral()
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      gestionnaire_cr_mistral=gcr)
+    arb = ArbitreEtatVisuel(delai_flash_ms=1)
+    arb.suivre_gestionnaire(gcr, "cr")
+    vue.reunions_listees.connect(arb.reconcilier)
+    etats = []
+    arb.etat_change.connect(etats.append)
+    gcr.demarre.emit(a)
+    gcr.echoue.emit(a, "boom")
+    assert etats[-1] is EtatVisuel.ERREUR
+    _selectionner(vue, 0, 1)
+    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *x, **k: True)
+    vue._panneau_selection.bouton_supprimer.click()
+    assert not a.exists()
+    assert arb.reunions_en_echec() == frozenset()
+    assert etats[-1] is EtatVisuel.REPOS
+
+
+def test_reconcilier_garde_les_pastilles_des_reunions_presentes(qapp):
+    from debrief_meet.ui.arbitre_etat_visuel import ArbitreEtatVisuel
+    arb = ArbitreEtatVisuel()
+    arb._a_voir = {"2026-01-01_10-00-00", "2026-01-02_10-00-00"}
+    arb.reconcilier(frozenset({"2026-01-02_10-00-00"}))
+    assert arb.reunions_a_voir() == frozenset({"2026-01-02_10-00-00"})
+
+
+# ── 13. Filtre « Sans CR » + CR qui arrive sur la réunion regardée ───────────────
+
+def test_cr_termine_sous_filtre_sans_cr_garde_la_reunion_affichee(qapp, machine, tmp_path):
+    d = tmp_path / "2026-01-01_10-00-00"
+    d.mkdir()
+    md = d / "transcription.md"
+    md.write_text("# R\n\ntexte", encoding="utf-8")
+    gcr = FauxGestionnaireCRMistral()
+    cfg = _config(tmp_path)
+    cfg.set("mistral_confidentialite_acceptee", True)
+    vue = ReunionView(cfg, machine, gestionnaire=FauxGestionnaire(), gestionnaire_cr_mistral=gcr)
+    vue._volet.filtres.choisir("sans_cr")
+    _selectionner_md(vue, md)
+    assert vue.reunion_affichee() == md
+    vue._generer_cr_mistral(md)
+    chemin_cr_mistral(md).write_text("CR", encoding="utf-8")      # le job écrit CR.md
+    gcr._job = None
+    gcr.termine.emit(md, chemin_cr_mistral(md))
+    assert vue.reunion_affichee() == md                            # toujours sous les yeux
+    assert vue._volet.filtres.filtre() == "toutes"
+    assert vue._panneau.detail().texte_cr == "CR"
+
+
+# ── 14. Pastille d'une réunion déjà affichée : retour dans l'app ─────────────────
+
+def test_retour_sur_la_page_reunions_ouvre_la_reunion_affichee(qapp, machine, tmp_path, monkeypatch):
+    from debrief_meet.ui.fenetre_principale import FenetrePrincipale
+    md = _reunion_avec_audio(tmp_path)
+    fen = FenetrePrincipale(machine, _config(tmp_path))
+    ouvertes = []
+    fen.reunion_ouverte.connect(ouvertes.append)
+    monkeypatch.setattr(fen, "isActiveWindow", lambda: True)
+    fen.afficher_preferences()
+    fen.afficher_reunion()                     # ← Réunions, sans toucher la sélection
+    assert ouvertes == [md]
+
+
+def test_reactivation_de_la_fenetre_ouvre_la_reunion_affichee(qapp, machine, tmp_path, monkeypatch):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QApplication
+
+    from debrief_meet.ui.fenetre_principale import FenetrePrincipale
+    md = _reunion_avec_audio(tmp_path)
+    fen = FenetrePrincipale(machine, _config(tmp_path))
+    ouvertes = []
+    fen.reunion_ouverte.connect(ouvertes.append)
+    monkeypatch.setattr(fen, "isActiveWindow", lambda: True)
+    QApplication.sendEvent(fen, QEvent(QEvent.Type.ActivationChange))
+    assert ouvertes == [md]
+
+
+def test_fenetre_inactive_ou_preferences_n_ouvre_rien(qapp, machine, tmp_path, monkeypatch):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QApplication
+
+    from debrief_meet.ui.fenetre_principale import FenetrePrincipale
+    _reunion_avec_audio(tmp_path)
+    fen = FenetrePrincipale(machine, _config(tmp_path))
+    ouvertes = []
+    fen.reunion_ouverte.connect(ouvertes.append)
+    QApplication.sendEvent(fen, QEvent(QEvent.Type.ActivationChange))   # inactive
+    monkeypatch.setattr(fen, "isActiveWindow", lambda: True)
+    fen.afficher_preferences()
+    QApplication.sendEvent(fen, QEvent(QEvent.Type.ActivationChange))   # page Préférences
+    assert ouvertes == []

@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QEvent, Signal
 from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QMainWindow,
@@ -61,6 +61,8 @@ class FenetrePrincipale(QMainWindow):
     maj_cliquee = Signal()
     # Relais de `ReunionView.reunion_ouverte` (pastilles du tray, docs/54 §4.12).
     reunion_ouverte = Signal(object)
+    # Relais de `ReunionView.reunions_listees` (réconciliation des pastilles).
+    reunions_listees = Signal(object)
 
     def __init__(
         self,
@@ -102,6 +104,7 @@ class FenetrePrincipale(QMainWindow):
         # « Vérifier le micro » d'un échec « aucun son » (docs/54 §4.8).
         self._reunion_view.preferences_demandees.connect(self._afficher_reglages_audio)
         self._reunion_view.reunion_ouverte.connect(self.reunion_ouverte)
+        self._reunion_view.reunions_listees.connect(self.reunions_listees)
 
         toolbar = self._construire_toolbar()
 
@@ -200,6 +203,25 @@ class FenetrePrincipale(QMainWindow):
     def afficher_reunion(self) -> None:
         self._barre.afficher_preferences(False)
         self._pages.setCurrentIndex(self._index_pages[PAGE_REUNION])
+        self._signaler_reunion_regardee()
+
+    def _signaler_reunion_regardee(self) -> None:
+        """La réunion du panneau redevient sous les yeux (retour sur la page Réunions,
+        fenêtre réactivée) sans changement de sélection : sa pastille « à voir » /
+        « en échec », posée pendant qu'on était ailleurs, doit tomber — sinon elle
+        reste jusqu'à ce qu'on re-sélectionne une réunion déjà sélectionnée."""
+        if not self.isActiveWindow():
+            return
+        if self._pages.currentIndex() != self._index_pages[PAGE_REUNION]:
+            return
+        affichee = self._reunion_view.reunion_affichee()
+        if affichee is not None:
+            self.reunion_ouverte.emit(affichee)
+
+    def changeEvent(self, event) -> None:  # noqa: N802 — override Qt
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange:
+            self._signaler_reunion_regardee()
 
     def _afficher_reglages_audio(self) -> None:
         """« Vérifier le micro » (docs/54 §4.8) : le micro vit dans Transcription."""

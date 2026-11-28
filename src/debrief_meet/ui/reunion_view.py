@@ -161,6 +161,9 @@ class ReunionView(QWidget):
     # Vrai tant qu'il n'existe aucune réunion (état « après installation ») : la
     # fenêtre grise alors la recherche, qui n'aurait rien à chercher.
     aucune_reunion_change = Signal(bool)
+    # Identités (préfixe horodaté) des réunions présentes après chaque rechargement :
+    # l'arbitre de l'icône y oublie les pastilles des réunions disparues.
+    reunions_listees = Signal(object)   # frozenset[str]
 
     def __init__(
         self,
@@ -393,6 +396,8 @@ class ReunionView(QWidget):
         finally:
             self._en_rechargement = False
         self._rafraichir_panneau()
+        self.reunions_listees.emit(frozenset(
+            identite_reunion(l.chemin) for l in self._modele.lignes() if not l.en_cours))
 
     def _restaurer_selection(self, chemins: list[Path], en_cours: bool = False) -> None:
         """Re-sélectionne les réunions d'avant le rechargement. Une réunion renommée
@@ -416,6 +421,11 @@ class ReunionView(QWidget):
             if premiere is not None:
                 rows.append(premiere)
         self._premier_chargement = False
+        # Une réunion qu'on regardait sort du filtre (« Sans CR » et son CR vient
+        # d'arriver) : on revient à « Toutes » plutôt que de vider le panneau sous
+        # les yeux de l'utilisateur — même règle que `selectionner_reunion`.
+        if any(not self._proxy.mapFromSource(self._modele.index(r, 0)).isValid() for r in rows):
+            self._volet.filtres.choisir("toutes")
         self._selectionner_lignes(rows)
 
     def _selectionner_lignes(self, rows: list[int]) -> None:

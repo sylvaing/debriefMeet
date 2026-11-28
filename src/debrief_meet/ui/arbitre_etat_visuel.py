@@ -111,6 +111,19 @@ class ArbitreEtatVisuel(QObject):
         self._en_echec.discard(ident)
         self._emettre()
 
+    @Slot(object)
+    def reconcilier(self, identites_presentes) -> None:
+        """Oublie les pastilles des réunions qui n'existent plus (supprimées — même
+        hors de l'app — sans avoir été ouvertes) : sans ça, une réunion en échec
+        supprimée laissait la pastille rouge pour toute la session, sans aucun moyen
+        de l'effacer. Câblé sur chaque rechargement de la liste."""
+        presentes = set(identites_presentes)
+        avant = (len(self._a_voir), len(self._en_echec))
+        self._a_voir &= presentes
+        self._en_echec &= presentes
+        if (len(self._a_voir), len(self._en_echec)) != avant:
+            self._emettre()
+
     def reunions_a_voir(self) -> frozenset[str]:
         return frozenset(self._a_voir)
 
