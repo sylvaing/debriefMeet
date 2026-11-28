@@ -636,3 +636,104 @@ sélection par le modèle), une vraie association BlueMind (dialogue simulé). H
 périmètre comme prévu : erreurs dans le panneau (3), Préférences (4), feuille
 d'association (5), tray (6), mise à jour (7), bandeau chrono + vu-mètres (8), états
 vides de la liste (9).
+
+### Chantier 4 — Préférences en 5 sections (2026-11-28)
+
+**Livré** (§4.11, maquettes `Preferences` / `PreferencesLocal`) :
+- **5 sections** Général · Transcription · Comptes-rendus · BlueMind · Diagnostic, nav à
+  titre + sous-titre (« Mistral, micro »…) peinte par `DelegueNavPreferences`. Le fichier
+  de 1 371 lignes est découpé en `ui/preferences/` (`commun`, `general`, `transcription`,
+  `comptes_rendus`, `bluemind`, `diagnostic`), branchés sur `PreferencesView` comme
+  **mixins** (les widgets restent des attributs de la vue, tests d'effet inchangés).
+  `ui/remote_ia_view.RemoteIAView` devient `CompteMistral` (bloc de Transcription).
+  `PreferencesView.afficher_section(titre)` pour les points d'entrée externes.
+- Briques communes : groupe à titre en petites capitales, ligne « libellé + champ »
+  (largeurs 240 / 160 / 140 px), `SectionRepliable` (le `<details>` de la maquette),
+  lien plat, coche verte Phosphor (le glyphe ✓ est absent d'IBM Plex, rendu « √ »).
+  Styles du contenu scopés `#prefPage` dans `theme.qss` (champs blancs #D0D5DD, boutons
+  plus légers, radios accent) ; tokens `ATTENTION_BORDER` / `ATTENTION_TEXTE`.
+- **Général** : ouverture de session, notifications, **Langue des réunions** (clé
+  existante `langue`, lue par mlx / faster-whisper / diarization / Voxtral), raccourci
+  « Démarrer une réunion » (bouton d'effacement : vide = désactivé), dossier, mises à jour.
+- **Transcription** : « Où transcrire » + **bandeau ambre « redémarrage »** visible dès que
+  le choix diffère du mode figé du process (revenir au mode courant le masque) ;
+  « Redémarrer maintenant » → `redemarrage.demander()` + `quit()`, relance toujours après
+  `app.exec()`. **Plus de dialogue.** Bloc « Sur cet ordinateur » (modèle avec libellés
+  « — recommandé (1,6 Go) », transcrire pendant l'enregistrement, reconnaître qui parle
+  + Configurer…/Reconfigurer… → assistant Locuteurs, Toujours transcrire avec Mistral) ;
+  Compte Mistral (clé + Tester, verdict · « M'aider à obtenir une clé » → assistant
+  Mistral, **Réglages avancés** repliés : modèles, durée max) ; Audio (micro, AEC).
+- **Comptes-rendus** : modèles de CR (liste avec « défaut », « + Nouveau modèle »,
+  « Utiliser par défaut » / « Supprimer ») ; Lexique (case, tableau ENTENDU / À ÉCRIRE,
+  « + Ajouter un terme » / « Retirer la sélection »).
+- **BlueMind** : Serveur / Adresse email / Clé API + Tester, **Avancé** replié (TLS),
+  Rappel « Me prévenir [N min] avant le début » + **Quelles réunions** replié.
+- **Diagnostic** : Exporter le diagnostic… (même helper que le tray), Journal détaillé,
+  Ouvrir le journal / Vider, Resynchroniser le calendrier BlueMind (ex-« Réinitialiser la
+  synchronisation », confirmation conservée).
+- « Enregistré automatiquement » passe dans la barre du haut (`BarreHaut`), la barre du
+  bas disparaît.
+- **Retirés de l'UI, clé préservée** (testé) : intervalle réunion, Réinitialiser les
+  défauts, Exporter les logs (.zip), Utiliser ce prompt à la copie (`prompt_actif` reste
+  et devient « défaut »), case Journalisation (`logs_actifs`).
+- Libellés « Préférences › IA en ligne / Remote IA / Audio » des messages vus par
+  l'utilisateur → « Préférences › Transcription » (`pipeline.py` ×3, `client.py`,
+  `reunion.py`, `diarization.py`, et le WARNING de `micro_sounddevice.py` lu dans les
+  diagnostics). Commentaires et docstrings ailleurs **non touchés** (conflits évités).
+- `scripts/rendu_refonte.py --chantier 4` (et chantier 1 adapté : « Dossiers » /
+  « Raccourcis » n'existent plus).
+
+**Tests** : 1887 passed → **1893 passed, 2 failed, 12 skipped** dans le worktree
+(`not integration`, `--no-cov`, RC 139 du segfault de teardown préexistant) ; les 2
+échecs sont ceux d'environnement habituels d'un clone sans helper Swift compilé ni audio
+canonique du benchmark (`test_build.py`), soit +8 net à environnement égal. Nouveaux tests
+d'effet : bandeau (apparaît au changement, disparaît au retour, aucun dialogue, « Redémarrer
+maintenant » pose le drapeau et quitte), radios exclusifs, blocs repliés dépliables (×3),
+réglages retirés absents **et** clés préservées (intervalle, `prompt_actif`, `logs_actifs`),
+Journal détaillé (×3), Utiliser par défaut / recalage d'index, liens vers les assistants
+(doublés), clé saisie → avertissement masqué, langue → clé `langue`. Une exécution de la
+suite complète **avec couverture** s'est figée une fois dans `test_reunion.py` (passé seul
+en 11 s, puis toute la suite verte sans couverture) — non reproduit, à surveiller.
+
+**Deux défauts trouvés au rendu / aux tests, corrigés** :
+- Les deux radios du mode restaient **cochés ensemble** (chacun dans son conteneur :
+  l'exclusivité automatique de Qt ne joue qu'entre frères) → `QButtonGroup` + test.
+- **Slots de mixin** : PySide ne recense comme slots que les méthodes de la classe QObject
+  elle-même ; un signal de worker connecté à une méthode de mixin l'exécutait dans le
+  thread du worker (interblocage sur la fermeture du `QProgressDialog` de changement de
+  modèle). Les 6 slots inter-threads sont redéfinis sur `PreferencesView`. ⚠️ À retenir
+  pour toute autre section ajoutée en mixin.
+- Au passage : une feuille de style **sans sélecteur** sur le viewport du défilement
+  s'appliquait à tous les descendants (bouton plein « Exporter le diagnostic » blanc sur
+  blanc) → sélecteur `#prefViewport`.
+
+**Décisions à revoir** :
+- **Journal détaillé** (§8) : la case reflète `logs_actifs ET logs_debug` ; cocher met les
+  deux à vrai, décocher ne met que `logs_debug` à faux. `logs_actifs` n'est jamais remis à
+  faux par l'UI ni forcé au point d'usage (macOS garde son défaut éteint tant qu'on ne
+  coche pas). Un ancien utilisateur macOS qui avait activé la journalisation sans debug
+  la garde, sans plus pouvoir l'éteindre depuis l'UI.
+- **« Conserver l'audio des réunions » gardé** dans le bloc local (absent de la maquette
+  et du tableau, mais non listé parmi les retraits : le retirer empêcherait de le recocher).
+- **Avertissement « aucune clé Mistral »** conservé sous les radios (absent de la
+  maquette), recalculé à la saisie de la clé.
+- Raccourci : `QKeySequenceEdit` direct (+ bouton d'effacement) au lieu du bouton
+  « ⌃⌥⌘R  Modifier » de la maquette.
+- Avancés en contrôles éditables (combos, champ numérique) là où la maquette affiche du
+  texte ; le délai du rappel est un champ numérique (1–60 min), pas une liste.
+- « Resynchroniser » = l'ancienne réinitialisation complète (efface la réplique), avec sa
+  confirmation.
+- « M'aider à me connecter » (BlueMind) : `self._lien_assistant_bm`, construit **masqué**
+  et non connecté — à brancher sur `ouvrir_assistant_bluemind` à la fusion du chantier 9.
+- Le libellé du raccourci passe sur 2 lignes à 240 px ; notes conservées : emplacement du
+  journal (Diagnostic), infobulles (dossier, URL BlueMind, durée max).
+
+**Écarts à la maquette** (rendus `.maquette-refonte/rendus/chantier-4/`, 30 PNG : 5
+sections × 2 modes, `_long` à 1280×1500, avancés dépliés, bandeau) : barre de défilement
+verticale du style offscreen visible ; radios non cochés un peu plus gros ; boutons en
+600 au lieu de 500 (IBM Plex Medium) ; tableau du lexique à hauteur minimale fixe ;
+statut « Connexion réussie » du rendu posé par le script (pas de vrai test réseau).
+
+**Non vérifié** : affichage natif macOS / Windows / Fusion (rendus offscreen seulement),
+assistants réellement ouverts depuis les liens (doublés en test), relance réelle après
+« Redémarrer maintenant » (drapeau testé, `relancer()` inchangé).
