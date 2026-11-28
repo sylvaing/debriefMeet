@@ -16,6 +16,7 @@ from pathlib import Path
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -196,6 +197,75 @@ def _indicateur(parent: QWidget) -> QPushButton:
     return indicateur
 
 
+_TONS_BANDEAU = {
+    A.TON_AMBRE: (C.WARN_BG, C.WARN_BORDER, C.WARN_INK),
+    A.TON_ROUGE: (C.DANGER_BG, C.DANGER_BORDER, C.DANGER_INK),
+    A.TON_GRIS: (C.SUNKEN, C.BORDER, C.INK700),
+}
+
+
+class BandeauEchec(QFrame):
+    """Bandeau d'échec (docs/54 §4.8, maquette `Erreurs`) : titre en gras + texte, fond
+    et encre selon le ton. Le texte est sélectionnable — un message d'erreur doit
+    pouvoir être relu et copié tel quel."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("bandeauEchec")
+        self.setAccessibleName("Erreur")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(4)
+        self.titre = QLabel(self)
+        self.titre.setWordWrap(True)
+        lay.addWidget(self.titre)
+        self.texte = QLabel(self)
+        self.texte.setWordWrap(True)
+        self.texte.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        lay.addWidget(self.texte)
+        self._ton = ""
+
+    def definir(self, bandeau: A.Bandeau) -> None:
+        from debrief_meet.ui.dialogues import rendre_cesurable
+        self._ton = bandeau.ton
+        fond, bordure, encre = _TONS_BANDEAU.get(bandeau.ton, _TONS_BANDEAU[A.TON_ROUGE])
+        self.setStyleSheet(
+            f"QFrame#bandeauEchec {{ background: {fond}; border: 1px solid {bordure};"
+            f" border-radius: 10px; }}"
+            f"QFrame#bandeauEchec QLabel {{ color: {encre}; background: transparent; border: none; }}")
+        self.titre.setText(bandeau.titre)
+        self.titre.setStyleSheet("font-size: 14px; font-weight: 700;")
+        # Un corps d'erreur d'API est un bloc compact sans espace : sans points de
+        # coupure, il élargirait le panneau au lieu de revenir à la ligne.
+        self.texte.setText(rendre_cesurable(bandeau.texte))
+        self.texte.setStyleSheet("font-size: 14px;")
+
+    def ton(self) -> str:
+        return self._ton
+
+
+def _bouton_echec(bouton: A.BoutonEchec, parent: QWidget) -> QPushButton:
+    """Bouton d'un échec, aux styles de la maquette : plein (prim), contour (sec),
+    contour rouge (danger)."""
+    b = QPushButton(bouton.libelle, parent)
+    nom = {"prim": "echecPrimaire", "danger": "echecDanger"}.get(bouton.style, "echecSecondaire")
+    b.setObjectName(nom)
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    b.setFixedHeight(40)
+    b.setEnabled(bouton.actif)
+    b.setToolTip(bouton.tooltip)
+    if bouton.style == "prim":
+        b.setStyleSheet(_style_primaire(nom, (8, 8)))
+    elif bouton.style == "danger":
+        b.setStyleSheet(
+            _style_secondaire(nom, (8, 8))
+            + f"QPushButton#{nom} {{ color: {C.DANGER}; border-color: {C.DANGER_BORDER}; }}"
+            f"QPushButton#{nom}:hover {{ color: {C.DANGER}; border-color: {C.DANGER}; }}")
+    else:
+        b.setStyleSheet(_style_secondaire(nom, (8, 8)))
+    return b
+
+
 def _lien(texte: str, parent: QWidget) -> QPushButton:
     bouton = QPushButton(texte, parent)
     bouton.setObjectName("lienPanneau")
@@ -333,9 +403,22 @@ class PanneauReunion(QWidget):
         entete.addWidget(self._zone_bluemind)
         racine.addLayout(entete)
 
+        # Bandeau d'échec (docs/54 §4.8) : au-dessus des actions, tant que non résolu.
+        self.bandeau = BandeauEchec(self)
+        self.bandeau.hide()
+        racine.addWidget(self.bandeau)
+
         # Barre d'actions
         barre = QHBoxLayout()
         barre.setSpacing(8)
+        # Boutons de l'échec, en tête de barre (reconstruits à chaque affichage).
+        self._zone_echec = QWidget(self)
+        self._lay_echec = QHBoxLayout(self._zone_echec)
+        self._lay_echec.setContentsMargins(0, 0, 0, 0)
+        self._lay_echec.setSpacing(8)
+        self.boutons_echec: list[QPushButton] = []
+        barre.addWidget(self._zone_echec)
+        self._barre = barre
         self.principale = BoutonScinde("principale", primaire=True, parent=self)
         self.principale.clique.connect(self._sur_principale)
         self.principale.fleche_cliquee.connect(
@@ -517,7 +600,30 @@ class PanneauReunion(QWidget):
             self._zone_bluemind.setVisible(False)
         self._lay_bluemind.addStretch(1)
 
+    def _peindre_echec(self, barre: A.BarreActions) -> None:
+        self.bandeau.setVisible(barre.bandeau is not None)
+        if barre.bandeau is not None:
+            self.bandeau.definir(barre.bandeau)
+        for bouton in self.boutons_echec:
+            bouton.hide()
+            bouton.setParent(None)
+            bouton.deleteLater()
+        self.boutons_echec = []
+        for spec in barre.echec:
+            bouton = _bouton_echec(spec, self._zone_echec)
+            bouton.clicked.connect(lambda _=False, c=spec.cle: self.action_demandee.emit(c, None))
+            self._lay_echec.addWidget(bouton)
+            self.boutons_echec.append(bouton)
+        self._zone_echec.setVisible(bool(barre.echec))
+        # Avant l'action principale quand ils la remplacent ; après elle quand elle
+        # reste (« Copier le CR » d'une réunion qui a déjà son CR).
+        self._barre.removeWidget(self._zone_echec)
+        pos = self._barre.indexOf(self.principale)
+        self._barre.insertWidget(pos + 1 if barre.principale is not None else pos,
+                                 self._zone_echec)
+
     def _peindre_barre(self, barre: A.BarreActions) -> None:
+        self._peindre_echec(barre)
         p = barre.principale
         self.principale.setVisible(p is not None)
         if p is not None:

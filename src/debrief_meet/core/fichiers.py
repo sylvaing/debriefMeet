@@ -153,6 +153,14 @@ def _prefixe_horodatage(nom_dossier: str) -> str:
     return "_".join(tokens[:2]) if len(tokens) >= 2 else nom_dossier
 
 
+def identite_reunion(md: Path) -> str:
+    """Identité **stable** d'une réunion : le préfixe horodaté de son dossier, que le
+    renommage (titre, association BlueMind) ne touche jamais — docs/43 §6.4. Sert de
+    clé à ce que l'interface mémorise par réunion le temps d'une session (l'échec d'un
+    traitement, docs/54 §4.8), pour que cela survive à un renommage."""
+    return _prefixe_horodatage(Path(md).parent.name)
+
+
 def resoudre_chemin_reunion(md: Path) -> Path:
     """Ré-résout un chemin de réunion dont le **dossier a pu être renommé** entre-temps.
 

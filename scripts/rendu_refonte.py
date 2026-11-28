@@ -328,9 +328,115 @@ def _rendre_chantier_2(sortie: Path, racine: Path) -> list[Path]:
     return rendus
 
 
+def _rendre_chantier_3(sortie: Path, racine: Path) -> list[Path]:
+    """Erreurs dans le panneau + état Échec + dialogues revus (docs/54 §4.8-4.9) :
+    les 4 bandeaux et le générique, la ligne « Échec » de la liste, la variante
+    « CR déjà là », puis chaque dialogue en overlay de la fenêtre."""
+    from datetime import date
+
+    from debrief_meet.core import mode_transcription
+    from debrief_meet.core.erreurs_traitement import classer
+    from debrief_meet.core.mistral.client import (
+        ErreurAuthMistral,
+        ErreurPaiementMistral,
+        ErreurQuotaMistral,
+        ErreurServeurMistral,
+    )
+    from debrief_meet.core.mistral.pipeline import ErreurAucunAudioMistral
+    from debrief_meet.core.modes import MachineEtats
+    from debrief_meet.ui import actions_reunion as A
+    from debrief_meet.ui import dialogues
+    from debrief_meet.ui.fenetre_principale import FenetrePrincipale
+
+    rendus: list[Path] = []
+    app = QApplication.instance()
+    dossier = racine / "c3" / "reunions"
+    ch = _peupler_c2(dossier)
+    cfg = _config_demo(racine / "c3", mode_transcription.DISTANT)
+    cfg.set("dossier_reunions", str(dossier))
+    mode_transcription.initialiser(cfg)
+    fen = FenetrePrincipale(MachineEtats(), cfg, gestionnaire=_faux_diar(),
+                            bluemind_store=_store_c2(racine / "c3"),
+                            gestionnaire_cr_mistral=_faux_mistral())
+    vue = fen._reunion_view
+    vue._modele.definir_aujourdhui(date(2026, 11, 28))
+    fen.resize(1280, 800)
+
+    def capture(nom):
+        app.processEvents()
+        chemin = sortie / f"{nom}.png"
+        fen.grab().save(str(chemin))
+        rendus.append(chemin)
+
+    def echec(md, tache, exc):
+        vue._modele.definir_echec(md, A.EchecReunion(tache, classer(exc)))
+        vue.recharger()
+        vue._selectionner_lignes([vue._modele.ligne_pour_chemin(md)])
+
+    cas = (
+        ("40_quota", A.TACHE_TRANSCRIPTION_MISTRAL, ErreurQuotaMistral(
+            "Quota dépassé (429) sur v1/audio/transcriptions : backend_out_of_capacity (code 3505)")),
+        ("41_paiement", A.TACHE_CR, ErreurPaiementMistral("Paiement requis (402) sur v1/chat/completions")),
+        ("42_cle", A.TACHE_CR, ErreurAuthMistral("Authentification refusée (401) sur v1/chat/completions")),
+        ("43_aucun_audio", A.TACHE_TRANSCRIPTION_MISTRAL, ErreurAucunAudioMistral("silence")),
+        ("44_generique", A.TACHE_CR, ErreurServeurMistral(
+            "Erreur serveur (500) sur v1/chat/completions : {\"object\":\"error\",\"message\":\"internal\"}")),
+    )
+    for nom, tache, exc in cas:
+        echec(ch[1], tache, exc)
+        capture(nom)
+    # Ligne « Échec » dans la liste pendant qu'on regarde une autre réunion, puis la
+    # variante d'une réunion qui a déjà son CR (Copier le CR reste principal).
+    echec(ch[2], A.TACHE_TRANSCRIPTION_MISTRAL, ErreurAucunAudioMistral("silence"))
+    vue._selectionner_lignes([vue._modele.ligne_pour_chemin(ch[3])])
+    capture("45_liste_ligne_echec")
+    echec(ch[0], A.TACHE_CR, ErreurQuotaMistral("Quota dépassé (429) sur v1/chat/completions"))
+    capture("46_echec_avec_cr")
+
+    # Dialogues (§4.9), en overlay de la fenêtre
+    vue._selectionner_lignes([vue._modele.ligne_pour_chemin(ch[3])])
+    dlgs = (
+        ("50_dlg_supprimer", dict(titre="Supprimer « Point hebdo commerce » ?",
+            description="La transcription, le compte-rendu et l’audio seront supprimés définitivement.",
+            label_action="Supprimer", icone="trash")),
+        ("51_dlg_supprimer_n", dict(titre="Supprimer 3 réunions ?",
+            description="Point hebdo commerce, Réunion du 25 nov., Atelier partenaires — "
+            "transcriptions, comptes-rendus et audio compris. C’est définitif.",
+            label_action="Supprimer les 3", icone="trash")),
+        ("52_dlg_supprimer_audio", dict(titre="Supprimer l’audio de cette réunion ?",
+            description="La transcription et le compte-rendu sont conservés. Sans audio, la réunion "
+            "ne pourra plus être retranscrite ni ses locuteurs identifiés.",
+            label_action="Supprimer l’audio", icone="microphone-slash", note="Libère environ 40 Mo.")),
+        ("53_dlg_remplacer_cr", dict(titre="Remplacer le compte-rendu ?",
+            description="Le CR actuel sera remplacé par une nouvelle version rédigée avec le modèle "
+            "« CR simple ».", label_action="Remplacer", icone="notebook",
+            intention=dialogues.Intention.ACCENT)),
+        ("54_dlg_remplacer_transcription", dict(titre="Remplacer la transcription ?",
+            description="La transcription actuelle sera remplacée, et les noms des locuteurs devront "
+            "être refaits. Le compte-rendu existant n’est pas modifié.", label_action="Retranscrire",
+            icone="file-text", intention=dialogues.Intention.ACCENT)),
+        ("55_dlg_envoyer_mistral", dict(titre="Envoyer cette réunion à Mistral ?",
+            description="L’audio (2 pistes, 48 min) part vers l’API Mistral, hébergée en Europe, pour "
+            "la transcription puis le compte-rendu. Rien n’est envoyé sans votre accord.",
+            label_action="Envoyer", icone="file-arrow-up", intention=dialogues.Intention.ACCENT,
+            note="Cette question n’est posée qu’une fois.")),
+        ("56_dlg_quitter", dict(titre="Une réunion est en cours d’enregistrement",
+            description="Quitter debriefMeet arrête l’enregistrement. L’audio déjà capté est conservé.",
+            label_action="Arrêter et quitter", label_annuler="Continuer", icone="record-fill")),
+    )
+    for nom, kw in dlgs:
+        dlg = dialogues.construire_confirmation(fen, **kw)
+        dlg.show()
+        capture(nom)
+        dlg.done(0)
+    fen._recording_controller._timer.stop()
+    return rendus
+
+
 CHANTIERS = {
     "1": _rendre_chantier_1,
     "2": _rendre_chantier_2,
+    "3": _rendre_chantier_3,
 }
 
 

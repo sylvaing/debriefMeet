@@ -24,9 +24,17 @@ import sys
 from datetime import timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QFileSystemWatcher, QItemSelection, QItemSelectionModel, Qt, QTimer
-from PySide6.QtGui import QKeySequence, QShortcut, QTextDocument
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QStackedWidget, QWidget
+from PySide6.QtCore import (
+    QFileSystemWatcher,
+    QItemSelection,
+    QItemSelectionModel,
+    Qt,
+    QTimer,
+    QUrl,
+    Signal,
+)
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut, QTextDocument
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QStackedWidget, QWidget
 
 from debrief_meet.core import mode_transcription
 from debrief_meet.core.bluemind import association as bluemind_association
@@ -35,11 +43,14 @@ from debrief_meet.core.bluemind.matching import evenements_correspondants
 from debrief_meet.core.bluemind.store import Evenement, StoreCalendrier
 from debrief_meet.core.bluemind.sync import SynchroCalendrier
 from debrief_meet.core.config import Config
+from debrief_meet.core.erreurs_traitement import ErreurTraitement, depuis_message
 from debrief_meet.core.fichiers import (
     chemin_cr_mistral,
     chemin_locuteurs,
     date_heure_reunion,
     duree_reunion,
+    formater_duree,
+    identite_reunion,
     pistes_audio_existantes,
     resoudre_chemin_reunion,
     transcription_en_attente,
@@ -86,6 +97,34 @@ _MOTIF_LOCUTEUR_GENERIQUE = re.compile(r"^(Présent|Distant|Locuteur)\s+\d+$")
 
 _PAGE_VIDE, _PAGE_DETAIL, _PAGE_SELECTION = range(3)
 
+# « Ouvrir la console Mistral ↗ » d'un 402 : la même console que l'assistant.
+URL_CONSOLE_MISTRAL = "https://console.mistral.ai"
+
+_LIBELLES_TACHE = {
+    A.TACHE_CR: "CR Mistral",
+    A.TACHE_TRANSCRIPTION_MISTRAL: "Transcription Mistral",
+    A.TACHE_TRANSCRIPTION_LOCALE: "Transcription locale",
+    A.TACHE_LOCUTEURS: "Identification des locuteurs",
+}
+
+
+def _liste_titres(titres: list[str], maximum: int = 4) -> str:
+    """« A, B, C » — au-delà de `maximum`, « A, B, C et 2 autres »."""
+    if len(titres) <= maximum:
+        return ", ".join(titres)
+    reste = len(titres) - (maximum - 1)
+    return ", ".join(titres[:maximum - 1]) + f" et {reste} autres"
+
+
+def _taille_mo(chemins: list[Path]) -> int:
+    total = 0
+    for chemin in chemins:
+        try:
+            total += chemin.stat().st_size
+        except OSError:
+            pass
+    return max(1, round(total / 1_000_000)) if total else 0
+
 
 def _sans_entete(texte: str) -> str:
     """Corps d'une transcription sans le titre H1 ni les commentaires techniques
@@ -107,6 +146,10 @@ def _lire(chemin: Path) -> str | None:
 
 
 class ReunionView(QWidget):
+    # « Vérifier le micro » (échec « aucun son », docs/54 §4.8) : la fenêtre ouvre ses
+    # Préférences — la vue ne connaît pas la page voisine.
+    preferences_demandees = Signal()
+
     def __init__(
         self,
         config: Config,
@@ -132,6 +175,11 @@ class ReunionView(QWidget):
         self._en_rechargement = False
         self._premier_chargement = True
         self._chemin_actif: Path | None = None
+        # Ce que chaque gestionnaire a lancé (tâche, prompt ponctuel), noté à `demarre` :
+        # à l'échec, son `_type_job` est déjà remis à None, or « Réessayer » doit savoir
+        # quoi relancer.
+        self._lance_diar: str | None = None
+        self._prompt_cr_lance: str | None = None
 
         self._modele = CaptureModel(self._dossier(), parent=self)
         self._construire_ui()
@@ -345,8 +393,13 @@ class ReunionView(QWidget):
         prompts = self._prompts_exploitables()
         actif = self._config.get("prompt_actif") or 0
         locuteurs, nb = self._etat_locuteurs(ligne)
+        etat = self._modele.etat_affiche(ligne)
+        echec = self._modele.echec_de(ligne.chemin)
+        if etat is HistoryState.ECHEC:
+            etat = ligne.etat          # le reste de la barre suit l'état des fichiers
         return A.ContexteActions(
-            etat=self._modele.etat_affiche(ligne),
+            etat=etat,
+            echec=echec if isinstance(echec, A.EchecReunion) else None,
             local=local,
             mistral=mistral,
             prompts=tuple(prompts),
@@ -447,17 +500,110 @@ class ReunionView(QWidget):
             self._supprimer_audio_un(chemin)
         elif cle == A.SUPPRIMER:
             self._tout_supprimer_un(chemin)
+        elif cle == A.REESSAYER:
+            self._reessayer(chemin)
+        elif cle == A.COPIER_DETAIL:
+            toast = "Détail copié" if self._copier_detail(chemin) else None
+        elif cle == A.OUVRIR_CONSOLE_MISTRAL:
+            QDesktopServices.openUrl(QUrl(URL_CONSOLE_MISTRAL))
+        elif cle == A.CORRIGER_CLE:
+            self._corriger_cle(chemin)
+        elif cle == A.VERIFIER_MICRO:
+            self.preferences_demandees.emit()
         else:
             logger.warning("Action de panneau inconnue : %s", cle)
         if toast:
             self._panneau.afficher_toast(toast)
 
-    def _ouvrir_assistant_mistral(self) -> None:
+    def _ouvrir_assistant_mistral(self, etape: int = 0) -> bool:
         """« Générer le CR » sans clé Mistral : l'assistant plutôt qu'un bouton grisé
-        (docs/54 §4.3). Au retour, la clé a pu être posée → le panneau se met à jour."""
+        (docs/54 §4.3). Au retour, la clé a pu être posée → le panneau se met à jour.
+        Rend True si l'assistant s'est terminé sur une connexion réussie."""
         from debrief_meet.ui.assistant_mistral import AssistantMistral
-        AssistantMistral(self._config, self).exec()
+        dlg = AssistantMistral(self._config, self, etape=etape)
+        reussi = dlg.exec() == QDialog.DialogCode.Accepted
         self.recharger()
+        return reussi
+
+    # ── Échecs de traitement (docs/54 §4.8) ────────────────────────────────────
+
+    def _echec(self, chemin: Path) -> A.EchecReunion | None:
+        echec = self._modele.echec_de(chemin)
+        return echec if isinstance(echec, A.EchecReunion) else None
+
+    def _memoriser_echec(self, md: object, tache: str, gestionnaire, message: str,
+                         prompt: str | None = None) -> None:
+        """L'échec reste affiché dans le panneau tant qu'il n'est pas résolu — plus de
+        dialogue bloquant. La cause classée vient du gestionnaire (posée avant
+        l'émission), le signal n'ayant que le message."""
+        if md is None:
+            return
+        erreur = getattr(gestionnaire, "derniere_erreur", lambda: None)()
+        if not isinstance(erreur, ErreurTraitement) or erreur.message != message:
+            erreur = depuis_message(message)
+        self._modele.definir_echec(Path(md), A.EchecReunion(tache, erreur, prompt))
+
+    def _reessayer(self, chemin: Path) -> None:
+        echec = self._echec(chemin)
+        if echec is None:
+            return
+        if echec.tache == A.TACHE_CR:
+            self._generer_cr_mistral(chemin, prompt=echec.prompt)
+        elif echec.tache == A.TACHE_TRANSCRIPTION_MISTRAL:
+            self._transcrire_mistral(chemin)
+        elif echec.tache == A.TACHE_TRANSCRIPTION_LOCALE:
+            self._transcrire(chemin)
+        elif echec.tache == A.TACHE_LOCUTEURS:
+            self._generer(chemin)
+
+    def texte_detail_echec(self, chemin: Path) -> str | None:
+        """Ce que « Copier le détail » met au presse-papiers, pour le support : version,
+        traitement, réunion (identité horodatée, pas le titre) et le message complet,
+        type d'exception compris (code HTTP, motif `detail_429`…)."""
+        echec = self._echec(chemin)
+        if echec is None:
+            return None
+        from debrief_meet import VERSION_COMPLETE
+        return (f"debriefMeet {VERSION_COMPLETE} — "
+                f"{_LIBELLES_TACHE.get(echec.tache, echec.tache)} — "
+                f"réunion {identite_reunion(chemin)}\n{echec.erreur.detail or echec.erreur.message}")
+
+    def _copier_detail(self, chemin: Path) -> bool:
+        texte = self.texte_detail_echec(chemin)
+        if texte is None:
+            return False
+        self._copier_texte(texte)
+        return True
+
+    def _corriger_cle(self, chemin: Path) -> None:
+        """Clé refusée : l'assistant Mistral directement à l'étape « Coller la clé ».
+        Une connexion réussie RÉSOUT l'échec (sa cause a disparu) : le panneau revient
+        à l'action normale, que l'utilisateur relance quand il veut."""
+        from debrief_meet.ui.assistant_mistral import ETAPE_CLE
+        if self._ouvrir_assistant_mistral(etape=ETAPE_CLE):
+            self._modele.definir_echec(chemin, None)
+            self.recharger()
+
+    def _sur_job_demarre(self, md: object) -> None:
+        """Un nouveau lancement efface l'échec précédent de la réunion."""
+        if md is not None:
+            self._modele.definir_echec(Path(md), None)
+        self.recharger()
+
+    def _signaler_fin(self, md: object, quoi: str) -> None:
+        """Succès d'un job : le panneau de la réunion montre déjà le résultat, aucun
+        dialogue. Si l'utilisateur regarde une AUTRE réunion, un toast discret dit que
+        celle-là est prête (la ligne a aussi changé de pastille)."""
+        if md is None:
+            return
+        affiche = self._chemin_panneau()
+        if affiche is not None and identite_reunion(affiche) == identite_reunion(Path(md)):
+            return
+        if affiche is None:
+            return
+        ligne = self._ligne(Path(md))
+        titre = ligne.titre_affiche if ligne is not None else Path(md).parent.name
+        self._panneau.afficher_toast(f"{quoi} : « {titre} »")
 
     def _ouvrir_assistant_locuteurs(self) -> None:
         from debrief_meet.ui.assistant_diarization import AssistantDiarization
@@ -695,18 +841,30 @@ class ReunionView(QWidget):
     def _cabler_gestionnaire(self) -> None:
         if self._gestionnaire is None:
             return
-        self._gestionnaire.demarre.connect(self._sur_diar_change)
-        self._gestionnaire.termine.connect(self._sur_diar_change)
+        self._gestionnaire.demarre.connect(self._sur_diar_demarre)
+        self._gestionnaire.termine.connect(self._sur_diar_termine)
         self._gestionnaire.echoue.connect(self._sur_diar_echoue)
+
+    def _sur_diar_demarre(self, md: object) -> None:
+        self._lance_diar = self._gestionnaire.type_job_en_cours()
+        self._sur_job_demarre(md)
 
     def _sur_diar_change(self, *_args) -> None:
         self.recharger()
 
-    def _sur_diar_echoue(self, _md: object, message: str) -> None:
+    def _sur_diar_termine(self, md: object, _sortie: object = None) -> None:
+        tache = self._lance_diar
+        if md is not None:
+            self._modele.definir_echec(Path(md), None)
         self.recharger()
-        if self.isVisible():
-            dialogues.avertir(self, titre="Diarization — échec",
-                              description=f"La génération des locuteurs a échoué :\n{message}")
+        self._signaler_fin(md, "Locuteurs identifiés" if tache == "diarization"
+                           else "Transcription terminée")
+
+    def _sur_diar_echoue(self, md: object, message: str) -> None:
+        tache = (A.TACHE_TRANSCRIPTION_LOCALE if self._lance_diar == "transcription"
+                 else A.TACHE_LOCUTEURS)
+        self._memoriser_echec(md, tache, self._gestionnaire, message)
+        self.recharger()
 
     # ── CR Mistral (déléguée au gestionnaire persistant, docs/42) ───────────────
 
@@ -757,11 +915,12 @@ class ReunionView(QWidget):
         try:
             if chemin_cr_mistral(chemin).exists():
                 # Le CR n'est jamais régénéré silencieusement (docs/42) — le remplacer est
-                # un choix explicite (ex. relancer avec un autre prompt).
+                # un choix explicite (ex. relancer avec un autre prompt). Le dialogue
+                # cite le modèle qui va rédiger (maquette `Dialogues`).
                 confirme = dialogues.confirmer(
-                    self, titre="Remplacer le CR existant ?",
-                    description="Un compte-rendu a déjà été généré pour cette réunion. "
-                    "En générer un nouveau le remplacera définitivement.",
+                    self, titre="Remplacer le compte-rendu ?",
+                    description="Le CR actuel sera remplacé par une nouvelle version rédigée "
+                    f"avec le modèle « {self._titre_prompt(prompt)} ».",
                     label_action="Remplacer", icone="notebook",
                     intention=dialogues.Intention.ACCENT)
                 if not confirme:
@@ -772,21 +931,53 @@ class ReunionView(QWidget):
         if chemin_cible is None:
             return
         chemin = chemin_cible
-        if not self._config.get("mistral_confidentialite_acceptee"):
-            # Confirmation au premier envoi (docs/42 §2) — mémorisée ensuite (vaut
-            # « ne plus demander », pas de case à cocher dédiée en v1).
-            confirme = dialogues.confirmer(
-                self, titre="Générer le CR via Mistral ?",
-                description="Cet enregistrement va être envoyé aux serveurs Mistral (UE) : "
-                "la transcription locale si elle existe, sinon l'audio retenu pour "
-                "transcription. Continuer ?",
-                label_action="Envoyer", icone="notebook", intention=dialogues.Intention.ACCENT)
-            if not confirme:
-                return
-            self._config.set("mistral_confidentialite_acceptee", True)
-            self._config.sauvegarder()
+        if not self._consentement_mistral(chemin, cr=True):
+            return
+        self._prompt_cr_lance = prompt
         if not self._gestionnaire_cr_mistral.lancer(chemin, prompt=prompt):
             dialogues.avertir(self, titre="CR Mistral", description="Une tâche est déjà en cours.")
+
+    def _titre_prompt(self, prompt: str | None) -> str:
+        """Titre du prompt qui va rédiger : le ponctuel s'il est connu, sinon l'actif."""
+        prompts = self._prompts_exploitables()
+        if prompt is not None:
+            for titre, contenu in prompts:
+                if contenu == prompt:
+                    return titre
+        actif = self._config.get("prompt_actif") or 0
+        if 0 <= actif < len(prompts):
+            return prompts[actif][0]
+        return "CR simple"
+
+    def _consentement_mistral(self, chemin: Path, *, cr: bool) -> bool:
+        """« Envoyer cette réunion à Mistral ? » — au **premier** envoi seulement
+        (docs/42 §2, docs/54 §4.9), mémorisé dans `mistral_confidentialite_acceptee`
+        (clé existante, partagée par le CR et la transcription : ce qui part va vers
+        les mêmes serveurs). Le texte dit CE qui part : la transcription si le CR
+        peut s'appuyer dessus, sinon l'audio, avec son nombre de pistes et sa durée."""
+        if self._config.get("mistral_confidentialite_acceptee"):
+            return True
+        if cr and not transcription_en_attente(chemin):
+            description = ("La transcription part vers l’API Mistral, hébergée en Europe, "
+                           "pour la rédaction du compte-rendu. Rien n’est envoyé sans "
+                           "votre accord.")
+        else:
+            pistes = pistes_audio_existantes(chemin)
+            n = len(pistes)
+            duree = formater_duree(duree_reunion(chemin))
+            quoi = f"{n} piste{'s' if n > 1 else ''}" + (f", {duree}" if duree else "")
+            but = "la transcription puis le compte-rendu" if cr else "la transcription"
+            description = (f"L’audio ({quoi}) part vers l’API Mistral, hébergée en Europe, "
+                           f"pour {but}. Rien n’est envoyé sans votre accord.")
+        if not dialogues.confirmer(
+                self, titre="Envoyer cette réunion à Mistral ?", description=description,
+                label_action="Envoyer", icone="file-arrow-up",
+                intention=dialogues.Intention.ACCENT,
+                note="Cette question n’est posée qu’une fois."):
+            return False
+        self._config.set("mistral_confidentialite_acceptee", True)
+        self._config.sauvegarder()
+        return True
 
     # ── Transcription distante seule (Voxtral, sans CR) ─────────────────────────
 
@@ -834,31 +1025,23 @@ class ReunionView(QWidget):
         self._proposition_en_cours = True
         try:
             if not transcription_en_attente(chemin):
-                description = ("Cette réunion a déjà une transcription. "
-                               "La transcription Voxtral la remplacera définitivement.")
                 if chemin_locuteurs(chemin).exists():
                     # Dit ici parce que le pipeline le fait vraiment : garder un
                     # débrief locuteurs périmé ferait rédiger le prochain CR sur le
                     # texte remplacé, sans que rien ne le signale.
-                    description += (" Le débrief des locuteurs sera supprimé : "
-                                    "il décrit le texte remplacé.")
+                    description = ("La transcription actuelle sera remplacée, et les noms "
+                                   "des locuteurs devront être refaits. Le compte-rendu "
+                                   "existant n’est pas modifié.")
+                else:
+                    description = ("La transcription actuelle sera remplacée. Le "
+                                   "compte-rendu existant n’est pas modifié.")
                 if not dialogues.confirmer(
-                        self, titre="Remplacer la transcription existante ?",
-                        description=description, label_action="Remplacer",
+                        self, titre="Remplacer la transcription ?",
+                        description=description, label_action="Retranscrire",
                         icone="file-text", intention=dialogues.Intention.ACCENT):
                     return
-            if not self._config.get("mistral_confidentialite_acceptee"):
-                # Même consentement unique que le CR (docs/42 §2) : ce qui part est le
-                # même audio, vers les mêmes serveurs.
-                if not dialogues.confirmer(
-                        self, titre="Transcrire via Mistral ?",
-                        description="L'audio retenu de cette réunion va être envoyé aux "
-                        "serveurs Mistral (UE) pour transcription. Continuer ?",
-                        label_action="Envoyer", icone="file-text",
-                        intention=dialogues.Intention.ACCENT):
-                    return
-                self._config.set("mistral_confidentialite_acceptee", True)
-                self._config.sauvegarder()
+            if not self._consentement_mistral(chemin, cr=False):
+                return
         finally:
             self._proposition_en_cours = False
         if not self._gestionnaire_cr_mistral.lancer_transcription(chemin):
@@ -868,7 +1051,7 @@ class ReunionView(QWidget):
     def _cabler_gestionnaire_cr_mistral(self) -> None:
         if self._gestionnaire_cr_mistral is None:
             return
-        self._gestionnaire_cr_mistral.demarre.connect(self._sur_cr_mistral_change)
+        self._gestionnaire_cr_mistral.demarre.connect(self._sur_job_demarre)
         self._gestionnaire_cr_mistral.termine.connect(self._sur_cr_mistral_termine)
         self._gestionnaire_cr_mistral.echoue.connect(self._sur_cr_mistral_echoue)
         self._gestionnaire_cr_mistral.transcription_terminee.connect(
@@ -876,41 +1059,34 @@ class ReunionView(QWidget):
         self._gestionnaire_cr_mistral.transcription_echouee.connect(
             self._sur_transcription_mistral_echoue)
 
-    def _sur_transcription_mistral_termine(self, _md: object, sortie: Path) -> None:
-        self.recharger()
-        if self.isVisible():
-            if dialogues.confirmer(
-                    self, titre="Transcription terminée",
-                    description="La transcription de cette réunion a été récupérée "
-                                "depuis Mistral.",
-                    label_action="Ouvrir", icone="file-text",
-                    intention=dialogues.Intention.ACCENT):
-                self._ouvrir(sortie)
+    # Fins de job : plus de dialogue « Ouvrir » ni d'`avertir()` bloquant (docs/54
+    # §4.8-4.9). Le succès se voit dans le panneau et la pastille ; l'échec reste en
+    # bandeau dans le panneau, et la ligne passe à « Échec », jusqu'à résolution.
 
-    def _sur_transcription_mistral_echoue(self, _md: object, message: str) -> None:
+    def _sur_transcription_mistral_termine(self, md: object, _sortie: Path) -> None:
+        if md is not None:
+            self._modele.definir_echec(Path(md), None)
         self.recharger()
-        if self.isVisible():
-            dialogues.avertir(self, titre="Transcription Mistral — échec",
-                              description=f"La transcription a échoué :\n{message}")
+        self._signaler_fin(md, "Transcription terminée")
+
+    def _sur_transcription_mistral_echoue(self, md: object, message: str) -> None:
+        self._memoriser_echec(md, A.TACHE_TRANSCRIPTION_MISTRAL,
+                              self._gestionnaire_cr_mistral, message)
+        self.recharger()
 
     def _sur_cr_mistral_change(self, *_args) -> None:
         self.recharger()
 
-    def _sur_cr_mistral_termine(self, _md: object, sortie: Path) -> None:
+    def _sur_cr_mistral_termine(self, md: object, _sortie: Path) -> None:
+        if md is not None:
+            self._modele.definir_echec(Path(md), None)
         self.recharger()
-        if self.isVisible():
-            ouvrir = dialogues.confirmer(
-                self, titre="CR généré",
-                description=f"Le compte-rendu « {sortie.name} » a été généré.",
-                label_action="Ouvrir", icone="notebook", intention=dialogues.Intention.ACCENT)
-            if ouvrir:
-                self._ouvrir(sortie)
+        self._signaler_fin(md, "CR prêt")
 
-    def _sur_cr_mistral_echoue(self, _md: object, message: str) -> None:
+    def _sur_cr_mistral_echoue(self, md: object, message: str) -> None:
+        self._memoriser_echec(md, A.TACHE_CR, self._gestionnaire_cr_mistral, message,
+                              prompt=self._prompt_cr_lance)
         self.recharger()
-        if self.isVisible():
-            dialogues.avertir(self, titre="CR Mistral — échec",
-                              description=f"La génération du CR a échoué :\n{message}")
 
     # ── Suppressions ────────────────────────────────────────────────────────────
 
@@ -921,12 +1097,22 @@ class ReunionView(QWidget):
             dialogues.avertir(self, titre="Audio retenu", description="Aucun audio retenu à supprimer.")
             return
         n = len(cibles)
-        noun = "réunions" if n > 1 else "réunion"
+        pistes = [piste for c in cibles for piste in pistes_audio_existantes(c)]
+        mo = _taille_mo(pistes)
+        if n == 1:
+            titre = "Supprimer l’audio de cette réunion ?"
+            description = ("La transcription et le compte-rendu sont conservés. Sans audio, "
+                           "la réunion ne pourra plus être retranscrite ni ses locuteurs "
+                           "identifiés.")
+        else:
+            titre = f"Supprimer l’audio de {n} réunions ?"
+            description = ("Les transcriptions et les comptes-rendus sont conservés. Sans "
+                           "audio, ces réunions ne pourront plus être retranscrites ni leurs "
+                           "locuteurs identifiés.")
         confirme = dialogues.confirmer(
-            self, titre=f"Supprimer l'audio de {n} {noun} ?",
-            description=f"L'audio retenu de {n} {noun} sera supprimé définitivement "
-            "(transcription et compte-rendu conservés).",
-            label_action="Ignorer l'audio", icone="microphone-slash")
+            self, titre=titre, description=description,
+            label_action="Supprimer l’audio", icone="microphone-slash",
+            note=f"Libère environ {mo} Mo." if mo else "")
         if not confirme:
             return
         for c in cibles:
@@ -945,17 +1131,28 @@ class ReunionView(QWidget):
         if not cibles:
             return
         n = len(cibles)
-        noun = "réunions" if n > 1 else "réunion"
-        verbe = "seront supprimées" if n > 1 else "sera supprimée"
+        titres = [self._titre_de(c) for c in cibles]
+        if n == 1:
+            titre = f"Supprimer « {titres[0]} » ?"
+            description = ("La transcription, le compte-rendu et l’audio seront supprimés "
+                           "définitivement.")
+            action = "Supprimer"
+        else:
+            titre = f"Supprimer {n} réunions ?"
+            description = (f"{_liste_titres(titres)} — transcriptions, comptes-rendus et "
+                           "audio compris. C’est définitif.")
+            action = f"Supprimer les {n}"
         confirme = dialogues.confirmer(
-            self, titre=f"Supprimer {n} {noun} ?",
-            description=f"{n} {noun} {verbe} définitivement (transcription, débrief et audio inclus).",
-            label_action="Supprimer", icone="trash")
+            self, titre=titre, description=description, label_action=action, icone="trash")
         if not confirme:
             return
         for c in cibles:
             self._supprimer_un(c)
         self.recharger()
+
+    def _titre_de(self, chemin: Path) -> str:
+        ligne = self._ligne(chemin)
+        return ligne.titre_affiche if ligne is not None else chemin.parent.name
 
     def _supprimer_un(self, chemin: Path) -> None:
         """Supprime le dossier entier de la réunion (docs/43 §8) — plus aucun

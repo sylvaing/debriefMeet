@@ -34,10 +34,14 @@ URL_CLES = "https://console.mistral.ai/api-keys"
 # Index des pages du QStackedWidget.
 _PAGE_CLE = 2
 _PAGE_TEST = 3
+ETAPE_CLE = _PAGE_CLE   # « 3. Coller la clé » — public : la vue y ouvre l'assistant
 
 
 class AssistantMistral(CarteFlottante):
-    def __init__(self, config: Config, parent: QWidget | None = None) -> None:
+    def __init__(self, config: Config, parent: QWidget | None = None, *, etape: int = 0) -> None:
+        """`etape` : page d'ouverture — `ETAPE_CLE` pour « Corriger la clé » d'une clé
+        refusée (docs/54 §4.8) : le compte et la clé existent déjà, seule la saisie est
+        à refaire."""
         super().__init__(parent, largeur_carte=520)
         self.setWindowTitle("Activer Mistral — debriefMeet")
         self._config = config
@@ -45,7 +49,7 @@ class AssistantMistral(CarteFlottante):
         self._thread: QThread | None = None
         self._testeur: TesteurConnexionMistral | None = None
         self._construire_ui()
-        self._maj_navigation()
+        self._aller(etape if 0 <= etape <= _PAGE_CLE else 0)
 
     # ── Construction ────────────────────────────────────────────────────────────
 

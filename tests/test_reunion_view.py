@@ -48,9 +48,13 @@ class FauxGestionnaire(QObject):
         self._diar_prete = diar_prete
         self.lances: list = []
         self.lances_transcription: list = []
+        self.erreur = None                        # `derniere_erreur()` (docs/54 §4.8)
 
     def disponible(self):
         return self._dispo
+
+    def derniere_erreur(self):
+        return self.erreur
 
     def diarization_prete(self):
         return self._dispo and self._diar_prete
@@ -100,9 +104,13 @@ class FauxGestionnaireCRMistral(QObject):
         self.lances: list = []
         self.prompts: list = []
         self.transcriptions: list = []
+        self.erreur = None                        # `derniere_erreur()` (docs/54 §4.8)
 
     def disponible(self):
         return self._dispo
+
+    def derniere_erreur(self):
+        return self.erreur
 
     def job_en_cours(self):
         return self._job
@@ -582,33 +590,39 @@ def test_pas_de_confirmation_de_remplacement_sans_cr(qapp, machine, tmp_path, mo
     assert g.lances == [md]
 
 
-def test_cr_mistral_termine_propose_ouvrir(qapp, machine, tmp_path, monkeypatch):
+def test_cr_mistral_termine_sans_dialogue_le_panneau_montre_le_cr(
+        qapp, machine, tmp_path, monkeypatch):
+    """docs/54 §4.9 : plus de « CR généré — Ouvrir » — le panneau montre le CR."""
     md = _reunion_avec_audio(tmp_path)
     sortie = md.with_name("CR.md")
-    sortie.write_text("# CR", encoding="utf-8")
+    sortie.write_text("# CR\n\nDécisions prises.", encoding="utf-8")
     g = FauxGestionnaireCRMistral()
     vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(), gestionnaire_cr_mistral=g)
     vue.show()
-    ouverts = []
-    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *a, **k: True)
-    monkeypatch.setattr(vue, "_ouvrir", lambda c: ouverts.append(c))
+    monkeypatch.setattr(rv_module.dialogues, "confirmer",
+                        lambda *a, **k: pytest.fail("aucun dialogue à la fin d'un CR"))
+    monkeypatch.setattr(vue, "_ouvrir", lambda c: pytest.fail("rien ne s'ouvre tout seul"))
+    _selectionner_md(vue, md)
     vue._sur_cr_mistral_termine(md, sortie)
-    assert ouverts == [sortie]
+    assert vue._panneau.detail().etat is HistoryState.CR_DISPONIBLE
+    assert "Décisions prises" in vue._panneau.apercu.toPlainText()
     # Le CR généré ne doit PAS apparaître comme une ligne fantôme dans l'Historique
     # (sans date/durée, impossible à associer ou diariser) — cf. core/fichiers.py
     # lister_enregistrements, qui l'exclut comme les fichiers _locuteurs.md.
     assert vue._modele.rowCount() == 1
 
 
-def test_cr_mistral_echoue_affiche_message(qapp, machine, tmp_path, monkeypatch):
+def test_cr_mistral_echoue_affiche_le_bandeau_sans_dialogue(qapp, machine, tmp_path, monkeypatch):
     md = _reunion_avec_audio(tmp_path)
     g = FauxGestionnaireCRMistral()
     vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(), gestionnaire_cr_mistral=g)
     vue.show()
-    appels = []
-    monkeypatch.setattr(rv_module.dialogues, "avertir", lambda *a, **k: appels.append(a))
+    monkeypatch.setattr(rv_module.dialogues, "avertir",
+                        lambda *a, **k: pytest.fail("plus d'avertir() bloquant (§4.8)"))
+    _selectionner_md(vue, md)
     vue._sur_cr_mistral_echoue(md, "clé invalide")
-    assert appels
+    assert not vue._panneau.bandeau.isHidden()
+    assert "clé invalide" in vue._panneau.bandeau.texte.text()
 
 
 # ── Proposition d'association BlueMind avant le CR (docs/42 + docs/40 §6) ───────
@@ -1129,31 +1143,33 @@ def test_icone_de_ligne_pendant_un_cr_reste_celle_du_cr(qapp, machine, tmp_path)
     assert vue._job_en_cours() == (md, JOB_CR_MISTRAL)
 
 
-def test_transcription_terminee_propose_ouvrir_la_transcription(
+def test_transcription_terminee_sans_dialogue(qapp, machine, tmp_path, monkeypatch):
+    md = _reunion_en_attente(tmp_path)
+    vue, g, _ = _vue_transcription(tmp_path, machine)
+    vue.show()
+    monkeypatch.setattr(rv_module.dialogues, "confirmer",
+                        lambda *_a, **k: pytest.fail("plus de « Transcription terminée — Ouvrir »"))
+    _selectionner_md(vue, md)
+    md.write_text("# Réunion\n\n**Moi :** bonjour", encoding="utf-8")
+
+    g.transcription_terminee.emit(md, md)
+
+    assert vue._panneau.detail().etat is HistoryState.TRANSCRIT
+
+
+def test_transcription_echouee_affiche_le_message_dans_le_bandeau(
         qapp, machine, tmp_path, monkeypatch):
     md = _reunion_en_attente(tmp_path)
     vue, g, _ = _vue_transcription(tmp_path, machine)
     vue.show()
-    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *_a, **k: True)
-    ouverts = []
-    monkeypatch.setattr(vue, "_ouvrir", ouverts.append)
-
-    g.transcription_terminee.emit(md, md)
-
-    assert ouverts == [md]
-
-
-def test_transcription_echouee_affiche_le_message(qapp, machine, tmp_path, monkeypatch):
-    md = _reunion_en_attente(tmp_path)
-    vue, g, _ = _vue_transcription(tmp_path, machine)
-    vue.show()
-    descriptions = []
     monkeypatch.setattr(rv_module.dialogues, "avertir",
-                        lambda *_a, **k: descriptions.append(k.get("description", "")))
+                        lambda *_a, **k: pytest.fail("plus d'avertir() bloquant (§4.8)"))
+    _selectionner_md(vue, md)
 
     g.transcription_echouee.emit(md, "503 persistant")
 
-    assert any("503 persistant" in d for d in descriptions)
+    assert vue._panneau.bandeau.titre.text() == "La transcription a échoué"
+    assert "503 persistant" in vue._panneau.bandeau.texte.text().replace("\u200b", "")
 
 
 def test_raccourci_ignore_la_ligne_en_cours_denregistrement(qapp, machine, tmp_path, monkeypatch):
@@ -1274,7 +1290,7 @@ def test_generer_le_cr_sans_cle_ouvre_l_assistant_mistral(qapp, machine, tmp_pat
     ouverts = []
 
     class FauxAssistant:
-        def __init__(self, config, parent=None):
+        def __init__(self, config, parent=None, etape=0):
             ouverts.append(config)
 
         def exec(self):

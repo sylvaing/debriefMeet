@@ -425,12 +425,39 @@ class DialogueGabarit(CarteFlottante):
 def confirmer(
     parent: QWidget | None, *, titre: str, description: str,
     label_action: str = "Supprimer", icone: str = "trash",
-    intention: Intention = Intention.DESTRUCTIF,
+    intention: Intention = Intention.DESTRUCTIF, note: str = "",
+    label_annuler: str = "Annuler",
 ) -> bool:
-    """Remplace `QMessageBox.question(...) == Yes` — deux boutons, action décrite."""
-    dlg = DialogueGabarit(parent, titre=titre, description=description, icone=icone, intention=intention)
-    dlg.definir_action(label_action)
+    """Remplace `QMessageBox.question(...) == Yes` — deux boutons, action décrite.
+
+    `note` : précision secondaire en petit sous la description (« Libère environ
+    40 Mo. », « Cette question n'est posée qu'une fois. » — maquette `Dialogues`)."""
+    dlg = construire_confirmation(parent, titre=titre, description=description,
+                                  label_action=label_action, icone=icone,
+                                  intention=intention, note=note,
+                                  label_annuler=label_annuler)
     return dlg.exec() == QDialog.DialogCode.Accepted
+
+
+def construire_confirmation(
+    parent: QWidget | None, *, titre: str, description: str,
+    label_action: str = "Supprimer", icone: str = "trash",
+    intention: Intention = Intention.DESTRUCTIF, note: str = "",
+    label_annuler: str = "Annuler",
+) -> DialogueGabarit:
+    """Le dialogue de `confirmer`, sans l'exécuter — pour le rendre ou le tester."""
+    dlg = DialogueGabarit(parent, titre=titre, description=description, icone=icone, intention=intention)
+    if note:
+        lab_note = QLabel(note)
+        lab_note.setObjectName("noteDialogue")
+        lab_note.setWordWrap(True)
+        # Aligné sur la colonne du texte (tuile 40 px + espacement 14 px de l'en-tête).
+        lab_note.setContentsMargins(54, 0, 0, 0)
+        lab_note.setStyleSheet(f"color: {C.INK600}; font-size: 12px;")
+        dlg.zone_corps.addWidget(lab_note)
+    dlg.bouton_annuler().setText(label_annuler)
+    dlg.definir_action(label_action)
+    return dlg
 
 
 def informer(

@@ -216,7 +216,7 @@ class IconeTray(QSystemTrayIcon):
         else:
             ligne_quitter = _LigneQuitter(menu)
             ligne_quitter.cliquee.connect(menu.close)
-            ligne_quitter.cliquee.connect(QApplication.quit)
+            ligne_quitter.cliquee.connect(self.quitter)
             action_quitter = QWidgetAction(menu)
             action_quitter.setText("Quitter")  # accessibilité + tests ; rendu par le widget
             action_quitter.setDefaultWidget(ligne_quitter)
@@ -224,7 +224,7 @@ class IconeTray(QSystemTrayIcon):
         # clique son widget (d'où le câblage sur `cliquee` ci-dessus), donc pas de
         # double sortie ; mais tout autre chemin d'activation — hôte de menu externe,
         # navigation clavier, `trigger()` — passe par là et n'aboutissait nulle part.
-        action_quitter.triggered.connect(QApplication.quit)
+        action_quitter.triggered.connect(self.quitter)
         menu.addAction(action_quitter)
 
         if _LINUX:
@@ -271,6 +271,29 @@ class IconeTray(QSystemTrayIcon):
     def _ouvrir_preferences(self) -> None:
         self._fenetre_principale.afficher_preferences()
         self._afficher_fenetre_principale()
+
+    def quitter(self) -> None:
+        """« Quitter » du menu. Pendant un enregistrement, on demande d'abord (docs/54
+        §4.9, proposition de la maquette retenue — à valider) : quitter arrêtait la
+        réunion sans prévenir. « Arrêter et quitter » passe par l'arrêt NORMAL de la
+        réunion (durée écrite, audio finalisé) avant de quitter."""
+        if self._machine.est_actif:
+            if not self._confirmer_quitter_pendant_enregistrement():
+                return
+            if self._machine.est_actif:      # l'enregistrement a pu finir entre-temps
+                self._machine.toggle_reunion()
+        QApplication.quit()
+
+    def _confirmer_quitter_pendant_enregistrement(self) -> bool:
+        # Le dialogue est un overlay de la fenêtre principale (docs/50) : elle doit être
+        # visible pour qu'on le voie, y compris quand on quitte depuis le tray.
+        self._afficher_fenetre_principale()
+        return dialogues.confirmer(
+            self._fenetre_principale, titre="Une réunion est en cours d’enregistrement",
+            description="Quitter debriefMeet arrête l’enregistrement. L’audio déjà capté "
+            "est conservé.",
+            label_action="Arrêter et quitter", label_annuler="Continuer", icone="record-fill",
+            intention=dialogues.Intention.DESTRUCTIF)
 
     def _afficher_fenetre_principale(self) -> None:
         self._fenetre_principale.show()

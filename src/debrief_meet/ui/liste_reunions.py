@@ -63,7 +63,9 @@ def passe_filtre(ligne, filtre: str) -> bool:
     if ligne.en_cours or filtre == FILTRE_TOUTES:
         return True
     if filtre == FILTRE_SANS_CR:
-        return not ligne.cr_disponible
+        # Un échec non résolu est « à reprendre », même sur une réunion qui a déjà un
+        # CR (régénération ratée) : il doit sortir sous ce filtre (docs/54 §4.8).
+        return not ligne.cr_disponible or getattr(ligne, "echec", None) is not None
     if filtre == FILTRE_NON_ASSOCIEES:
         return not ligne.associe
     return True

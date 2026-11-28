@@ -14,6 +14,11 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 from debrief_meet.core.arret_threads import arreter_thread
+from debrief_meet.core.erreurs_traitement import (
+    ErreurTraitement,
+    classer,
+    depuis_message,
+)
 
 if TYPE_CHECKING:
     from debrief_meet.core.config import Config
@@ -43,7 +48,9 @@ class _WorkerCRMistral(QObject):
     incluse si besoin) ou `TACHE_TRANSCRIPTION` (Voxtral seul, sans CR)."""
 
     terminee = Signal(object)   # Path produit (CR.md, ou transcription.md réécrit)
-    erreur = Signal(str)
+    # `ErreurTraitement` (cause classée ici, où l'exception existe encore — docs/54
+    # §4.8) ; le gestionnaire n'en réémet que le message sur `echoue`.
+    erreur = Signal(object)
 
     def __init__(self, chemin_md: Path, config: "Config", prompt: str | None = None,
                  tache: str = TACHE_CR) -> None:
@@ -74,7 +81,7 @@ class _WorkerCRMistral(QObject):
             if not isinstance(exc, ErreurMistral):
                 logger.exception("Pipeline Mistral : exception inattendue (%s)",
                                  type(exc).__name__)
-            self.erreur.emit(str(exc))
+            self.erreur.emit(classer(exc))
 
 
 class GestionnaireCRMistral(QObject):
@@ -100,6 +107,7 @@ class GestionnaireCRMistral(QObject):
         self._worker: _WorkerCRMistral | None = None
         self._job_en_cours: Path | None = None
         self._tache: str | None = None
+        self._derniere_erreur: ErreurTraitement | None = None
 
     # ── État (lu par la fenêtre) ───────────────────────────────────────────────
 
@@ -118,6 +126,12 @@ class GestionnaireCRMistral(QObject):
         Lu par l'Historique pour l'icône de la ligne : le même gestionnaire couvre
         deux opérations, qui ne se peignent pas pareil."""
         return self._tache
+
+    def derniere_erreur(self) -> ErreurTraitement | None:
+        """Cause classée du dernier échec — lue par la vue dans son handler de
+        `echoue`/`transcription_echouee` (posée AVANT l'émission). Les signaux, eux,
+        gardent leur chaîne : `PAIRES_FIN` et les connexions existantes en dépendent."""
+        return self._derniere_erreur
 
     # ── Lancement ──────────────────────────────────────────────────────────────
 
@@ -178,12 +192,16 @@ class GestionnaireCRMistral(QObject):
         logger.info("CR Mistral terminé : %s", sortie)
         self.termine.emit(md, Path(str(sortie)))
 
-    @Slot(str)
-    def _sur_erreur(self, message: str) -> None:
+    @Slot(object)
+    def _sur_erreur(self, erreur: object) -> None:
+        if not isinstance(erreur, ErreurTraitement):
+            erreur = depuis_message(str(erreur))
+        message = erreur.message
         md = _resolu(self._job_en_cours)
         tache = self._tache
         self._job_en_cours = None
         self._tache = None
+        self._derniere_erreur = erreur
         if tache == TACHE_TRANSCRIPTION:
             logger.error("Transcription Mistral échouée (%s) : %s", md, message)
             self.transcription_echouee.emit(md, message)

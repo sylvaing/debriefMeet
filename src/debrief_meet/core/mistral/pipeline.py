@@ -34,6 +34,7 @@ from debrief_meet.core.fichiers import (
     transcription_en_attente,
 )
 from debrief_meet.core import lexique
+from debrief_meet.core.erreurs_traitement import ErreurAucunAudio
 from debrief_meet.core.mistral.client import ClientMistral, ErreurMistral
 from debrief_meet.core.mistral.cr import generer_cr
 from debrief_meet.core.mistral.fusion import fusionner
@@ -68,6 +69,12 @@ class _InfosEvenement:
     def __post_init__(self) -> None:
         self.noms_invites = self.noms_invites or []
         self.participants = self.participants or []
+
+
+class ErreurAucunAudioMistral(ErreurMistral, ErreurAucunAudio):
+    """Toutes les pistes sont absentes ou silencieuses. Reste une `ErreurMistral` (les
+    appelants qui la rattrapent comme telle n'ont rien à changer) ET une
+    `ErreurAucunAudio`, la catégorie que le panneau sait expliquer."""
 
 
 def disponible(config: "Config") -> bool:
@@ -194,7 +201,11 @@ def _transcrire_via_voxtral(chemin_md: Path, client: ClientMistral, config: "Con
         client, piste_systeme, analyse_systeme, modele, langue, context_bias,
         precedente_entiere=None if res_moi is None else not res_moi.decoupee)
     if res_moi is None and res_systeme is None:
-        raise ErreurMistral("Transcription Mistral : aucune piste exploitable (silence ou échec).")
+        # Les échecs d'envoi remontent d'eux-mêmes (`transcrire_fichier` lève) : arriver
+        # ici veut dire que chaque piste était absente ou SILENCIEUSE — cas « aucun son
+        # exploitable » du bandeau (docs/54 §4.8), qui se reconnaît à son type.
+        raise ErreurAucunAudioMistral(
+            "Transcription Mistral : aucune piste exploitable (silence ou échec).")
     return _ResultatVoxtral(
         transcript=fusionner(res_moi, res_systeme),
         avec_moi=res_moi is not None and bool(res_moi.texte.strip()),

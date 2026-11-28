@@ -25,6 +25,7 @@ from debrief_meet.core.fichiers import (
     definir_titre,
     duree_reunion,
     formater_duree,
+    identite_reunion,
     lister_reunions,
     pistes_audio_existantes,
     renommer_dossier_reunion,
@@ -101,6 +102,7 @@ class _LigneReunion:
     associe: bool = False    # `bluemind.json` présent (filtre « Non associées »)
     groupe: str = ""
     type_job: str | None = None  # job a posteriori sur CETTE réunion (posé par le modèle)
+    echec: object | None = None  # échec non résolu (`actions_reunion.EchecReunion`), posé par le modèle
 
 
 def _construire_ligne_reunion(chemin: Path, aujourdhui: date | None = None) -> _LigneReunion:
@@ -171,6 +173,9 @@ class CaptureModel(QAbstractTableModel):
         self._chemin_actif: Path | None = None  # exclu du listing pendant l'enregistrement
         self._job_chemin: Path | None = None    # réunion sous traitement a posteriori
         self._job_type: str | None = None
+        # Échecs non résolus, par identité de réunion (préfixe horodaté : survit au
+        # renommage). Mémoire de SESSION seulement (docs/54 §8, décision à revoir).
+        self._echecs: dict[str, object] = {}
         self._aujourdhui: date | None = None    # None → date du jour (injectable : rendus)
 
     # ── API Qt ───────────────────────────────────────────────────────────────
@@ -214,7 +219,7 @@ class CaptureModel(QAbstractTableModel):
         if role == ROLE_CHEMIN:
             return ligne.chemin
         if role == ROLE_LIGNE:
-            ligne.type_job = self._type_job_de(ligne)
+            self._completer(ligne)
             return ligne
         if role == ROLE_GROUPE:
             return ligne.groupe
@@ -255,11 +260,17 @@ class CaptureModel(QAbstractTableModel):
             return None
         return self._job_type or JOB_AUTRE
 
+    def _completer(self, ligne: _LigneReunion) -> _LigneReunion:
+        """Pose sur la ligne ce qui ne vient pas du disque : job en cours et échec."""
+        ligne.type_job = self._type_job_de(ligne)
+        ligne.echec = None if ligne.en_cours else self._echecs.get(identite_reunion(ligne.chemin))
+        return ligne
+
     def etat_affiche(self, ligne: _LigneReunion) -> HistoryState:
         """État de la pastille : celui des fichiers, sauf pendant un job qui produit
-        un livrable (transcription → « Transcription… », CR → « CR en cours »)."""
-        job = self._type_job_de(ligne)
-        return _ETATS_JOB.get(job, ligne.etat) if job is not None else ligne.etat
+        un livrable (transcription → « Transcription… », CR → « CR en cours ») ou
+        quand le dernier traitement a échoué (« Échec », docs/54 §4.8)."""
+        return etat_affiche_ligne(self._completer(ligne))
 
     def setData(self, index: QModelIndex, value, role: int = Qt.ItemDataRole.EditRole) -> bool:
         if index.column() != COL_TITRE_REUNION or role != Qt.ItemDataRole.EditRole:
@@ -317,7 +328,7 @@ class CaptureModel(QAbstractTableModel):
     def info_ligne(self, row: int) -> _LigneReunion | None:
         ligne = self._ligne_a_index(row)
         if ligne is not None:
-            ligne.type_job = self._type_job_de(ligne)
+            self._completer(ligne)
         return ligne
 
     def ligne_pour_chemin(self, chemin: Path) -> int | None:
@@ -329,7 +340,7 @@ class CaptureModel(QAbstractTableModel):
 
     def lignes(self) -> list[_LigneReunion]:
         """Réunions listées (sans la ligne « en cours ») — compteurs des filtres."""
-        return list(self._lignes)
+        return [self._completer(ligne) for ligne in self._lignes]
 
     def definir_chemin_actif(self, chemin: Path | None) -> None:
         """Réunion en cours d'enregistrement, à **exclure du listing** : son
@@ -346,6 +357,19 @@ class CaptureModel(QAbstractTableModel):
         self._job_chemin = chemin
         self._job_type = type_job
 
+    def definir_echec(self, chemin: Path, echec: object | None) -> None:
+        """Mémorise (ou efface, `None`) l'échec du dernier traitement de la réunion.
+        Effacé par un succès ou un nouveau lancement (`ReunionView`). Ne recharge pas :
+        l'appelant passe par `ReunionView.recharger()`, point unique."""
+        cle = identite_reunion(chemin)
+        if echec is None:
+            self._echecs.pop(cle, None)
+        else:
+            self._echecs[cle] = echec
+
+    def echec_de(self, chemin: Path) -> object | None:
+        return self._echecs.get(identite_reunion(chemin))
+
     def definir_aujourdhui(self, jour: date | None) -> None:
         """Date de référence des groupes par période (None = date du jour). Sert aux
         tests et aux rendus de la maquette ; ne recharge pas."""
@@ -361,8 +385,14 @@ class CaptureModel(QAbstractTableModel):
 
 
 def etat_affiche_ligne(ligne: _LigneReunion) -> HistoryState:
-    """État de la pastille d'une ligne lue par `ROLE_LIGNE` (dont `type_job` est à jour)."""
-    return _ETATS_JOB.get(ligne.type_job, ligne.etat) if ligne.type_job else ligne.etat
+    """État de la pastille d'une ligne lue par `ROLE_LIGNE` (dont `type_job` et
+    `echec` sont à jour). Un job en cours prime : relancer efface l'échec de toute
+    façon, mais la pastille ne doit jamais dire « Échec » pendant qu'on réessaie."""
+    if ligne.type_job:
+        return _ETATS_JOB.get(ligne.type_job, ligne.etat)
+    if ligne.echec is not None:
+        return HistoryState.ECHEC
+    return ligne.etat
 
 
 def nom_icone_job(type_job: str) -> str:

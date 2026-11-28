@@ -51,6 +51,11 @@ class C:  # ----- Couleurs (hex) -----
     REC_HALO = "#FFD3CF"              # halo du point rouge de la ligne « En cours »
     DANGER_BORDER = "#FECDCA"         # bouton destructif plein (sélection multiple)
     BORDER_CONTROL = "#D0D5DD"        # contour des boutons secondaires du panneau
+    # Bandeaux d'échec du panneau (docs/54 §4.8) : fond / contour / texte par ton.
+    # Ambre = passager (Mistral saturé) ; rouge = DANGER_BG + DANGER_BORDER + DANGER_INK ;
+    # gris = SUNKEN + BORDER + INK700.
+    WARN_BG = "#FFF8E6"; WARN_BORDER = "#F5D58A"; WARN_INK = "#5C3B00"
+    DANGER_INK = "#7A271A"            # texte d'un bandeau rouge (plus sombre que DANGER)
     # Icône tray par état d'activité
     TRAY_IDLE = "#3D4351"        # contour monochrome — barre CLAIRE (macOS/Windows)
     # Barre SOMBRE (GNOME : le bandeau supérieur est noir y compris en thème clair,

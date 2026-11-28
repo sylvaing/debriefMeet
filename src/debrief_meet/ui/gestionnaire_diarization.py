@@ -14,6 +14,11 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 from debrief_meet.core.arret_threads import arreter_thread
+from debrief_meet.core.erreurs_traitement import (
+    ErreurTraitement,
+    classer,
+    depuis_message,
+)
 from debrief_meet.platform.interfaces import MoteurTranscription
 
 if False:  # TYPE_CHECKING léger sans import circulaire
@@ -32,7 +37,7 @@ class _WorkerDiarization(QObject):
     """Exécute `generer_locuteurs` dans un QThread. Ne lève jamais (erreurs remontées)."""
 
     terminee = Signal(object)   # Path du <stem>_locuteurs.md
-    erreur = Signal(str)
+    erreur = Signal(object)     # ErreurTraitement (docs/54 §4.8)
 
     def __init__(self, chemin_md: Path, moteur_transcription: MoteurTranscription,
                  langue: str | None) -> None:
@@ -51,14 +56,14 @@ class _WorkerDiarization(QObject):
                 diarization.DiarizationPyannote(), langue=self._langue)
             self.terminee.emit(sortie)
         except Exception as exc:  # noqa: BLE001 — remonté à l'UI, jamais de crash
-            self.erreur.emit(str(exc))
+            self.erreur.emit(classer(exc))
 
 
 class _WorkerTranscription(QObject):
     """Exécute `transcrire_reunion` (transcription différée) dans un QThread."""
 
     terminee = Signal(object)   # Path du .md (ré)écrit
-    erreur = Signal(str)
+    erreur = Signal(object)     # ErreurTraitement (docs/54 §4.8)
 
     def __init__(self, chemin_md: Path, moteur_transcription: MoteurTranscription,
                  langue: str | None) -> None:
@@ -76,7 +81,7 @@ class _WorkerTranscription(QObject):
                 self._md, self._moteur_transcription, langue=self._langue)
             self.terminee.emit(sortie)
         except Exception as exc:  # noqa: BLE001 — remonté à l'UI, jamais de crash
-            self.erreur.emit(str(exc))
+            self.erreur.emit(classer(exc))
 
 
 class GestionnaireDiarization(QObject):
@@ -99,6 +104,7 @@ class GestionnaireDiarization(QObject):
         self._job_en_cours: Path | None = None
         self._type_job: str | None = None   # "transcription" | "diarization"
         self._dernier_termine: Path | None = None
+        self._derniere_erreur: ErreurTraitement | None = None
 
     # ── État (lu par la fenêtre) ───────────────────────────────────────────────
 
@@ -126,6 +132,11 @@ class GestionnaireDiarization(QObject):
     def dernier_termine(self) -> Path | None:
         """`.md` du dernier job terminé avec succès (cible du clic sur notification)."""
         return self._dernier_termine
+
+    def derniere_erreur(self) -> ErreurTraitement | None:
+        """Cause classée du dernier échec, posée AVANT l'émission de `echoue` (qui ne
+        porte que le message) — cf. `GestionnaireCRMistral.derniere_erreur`."""
+        return self._derniere_erreur
 
     # ── Lancement ──────────────────────────────────────────────────────────────
 
@@ -193,12 +204,16 @@ class GestionnaireDiarization(QObject):
 
         reinserer_depuis_sidecar(md, cible=locuteurs_md)
 
-    @Slot(str)
-    def _sur_erreur(self, message: str) -> None:
+    @Slot(object)
+    def _sur_erreur(self, erreur: object) -> None:
+        if not isinstance(erreur, ErreurTraitement):
+            erreur = depuis_message(str(erreur))
+        message = erreur.message
         md = _resolu(self._job_en_cours)
         type_job = self._type_job
         self._job_en_cours = None
         self._type_job = None
+        self._derniere_erreur = erreur
         logger.error("Job %s échoué (%s) : %s", type_job, md, message)
         self.echoue.emit(md, message)
 

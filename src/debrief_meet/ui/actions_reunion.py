@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum, auto
 
+from debrief_meet.core.erreurs_traitement import Categorie, ErreurTraitement
 from debrief_meet.ui.status_pill import HistoryState
 
 # Clés d'action — l'unique vocabulaire partagé entre ce module, le panneau et la vue.
@@ -29,6 +30,18 @@ NOMMER_LOCUTEURS = "nommer_locuteurs"
 OUVRIR_DOSSIER = "ouvrir_dossier"
 SUPPRIMER_AUDIO = "supprimer_audio"
 SUPPRIMER = "supprimer"
+# Échec d'un traitement (docs/54 §4.8)
+REESSAYER = "reessayer"                      # relance le traitement qui a échoué
+COPIER_DETAIL = "copier_detail"              # message complet, pour le support
+OUVRIR_CONSOLE_MISTRAL = "ouvrir_console_mistral"
+CORRIGER_CLE = "corriger_cle"                # assistant Mistral, directement à l'étape 3
+VERIFIER_MICRO = "verifier_micro"            # Préférences (réglages audio)
+
+# Traitement qui a échoué — décide de ce que « Réessayer » relance.
+TACHE_CR = "cr"
+TACHE_TRANSCRIPTION_MISTRAL = "transcription_mistral"
+TACHE_TRANSCRIPTION_LOCALE = "transcription"
+TACHE_LOCUTEURS = "diarization"
 
 LIBELLE_EN_COURS_CR = "Génération du CR en cours…"
 LIBELLE_EN_COURS_TRANSCRIPTION = "Transcription en cours…"
@@ -80,6 +93,86 @@ class BoutonLocuteurs:
 
 
 @dataclass(frozen=True)
+class EchecReunion:
+    """Échec non résolu du dernier traitement d'une réunion : sa cause classée et ce
+    qu'il faudrait relancer. `prompt` = prompt ponctuel du CR raté (None = actif)."""
+    tache: str
+    erreur: ErreurTraitement
+    prompt: str | None = None
+
+
+@dataclass(frozen=True)
+class Bandeau:
+    """Bandeau d'échec du panneau : ton (`ambre`/`rouge`/`gris`), titre, texte."""
+    ton: str
+    titre: str
+    texte: str
+
+
+@dataclass(frozen=True)
+class BoutonEchec:
+    libelle: str
+    cle: str
+    style: str = "sec"      # « prim » (plein), « sec » (contour), « danger » (contour rouge)
+    actif: bool = True
+    tooltip: str = ""
+
+
+TON_AMBRE, TON_ROUGE, TON_GRIS = "ambre", "rouge", "gris"
+
+_TITRES_GENERIQUES = {
+    TACHE_CR: "La génération du CR a échoué",
+    TACHE_TRANSCRIPTION_MISTRAL: "La transcription a échoué",
+    TACHE_TRANSCRIPTION_LOCALE: "La transcription a échoué",
+    TACHE_LOCUTEURS: "L'identification des locuteurs a échoué",
+}
+
+
+def bandeau_echec(echec: EchecReunion) -> Bandeau:
+    """Libellés du bandeau (maquette `Erreurs`, tableau docs/54 §4.8)."""
+    cat = echec.erreur.categorie
+    if cat is Categorie.QUOTA:
+        # « Le découpage automatique a aussi échoué » n'est vrai que pour l'audio : un
+        # 429 sur la rédaction du CR n'a pas de repli découpage.
+        prefixe = ("Le découpage automatique a aussi échoué. "
+                   if echec.tache == TACHE_TRANSCRIPTION_MISTRAL else "")
+        return Bandeau(TON_AMBRE, "Mistral est saturé pour le moment",
+                       prefixe + "Rien n’est perdu : l’audio est intact, réessayez dans "
+                       "quelques minutes.")
+    if cat is Categorie.PAIEMENT:
+        return Bandeau(TON_ROUGE, "Votre compte Mistral demande un paiement",
+                       "Le crédit est épuisé ou l’abonnement a expiré. Réessayer ne servira "
+                       "à rien tant que ce n’est pas réglé sur la console Mistral.")
+    if cat is Categorie.CLE:
+        return Bandeau(TON_ROUGE, "La clé Mistral a été refusée",
+                       "Elle a peut-être été révoquée ou mal copiée. Corrigez-la puis "
+                       "relancez : l’audio est intact.")
+    if cat is Categorie.AUCUN_AUDIO:
+        return Bandeau(TON_GRIS, "Aucun son exploitable dans cette réunion",
+                       "Les deux pistes sont silencieuses. Vérifiez le micro et la sortie "
+                       "audio choisis avant la prochaine réunion.")
+    return Bandeau(TON_ROUGE, _TITRES_GENERIQUES.get(echec.tache, "Le traitement a échoué"),
+                   echec.erreur.message)
+
+
+def boutons_echec(echec: EchecReunion) -> tuple[BoutonEchec, ...]:
+    cat = echec.erreur.categorie
+    if cat is Categorie.QUOTA:
+        return (BoutonEchec("Réessayer", REESSAYER, "prim"),
+                BoutonEchec("Copier le détail", COPIER_DETAIL))
+    if cat is Categorie.PAIEMENT:
+        return (BoutonEchec("Ouvrir la console Mistral ↗", OUVRIR_CONSOLE_MISTRAL, "prim"),
+                BoutonEchec("Réessayer", REESSAYER))
+    if cat is Categorie.CLE:
+        return (BoutonEchec("Corriger la clé", CORRIGER_CLE, "prim"),)
+    if cat is Categorie.AUCUN_AUDIO:
+        return (BoutonEchec("Vérifier le micro", VERIFIER_MICRO),
+                BoutonEchec("Supprimer la réunion", SUPPRIMER, "danger"))
+    return (BoutonEchec("Réessayer", REESSAYER, "prim"),
+            BoutonEchec("Copier le détail", COPIER_DETAIL))
+
+
+@dataclass(frozen=True)
 class BarreActions:
     principale: ActionPrincipale | None = None
     en_cours: str | None = None          # indicateur orange à la place du bouton
@@ -87,6 +180,12 @@ class BarreActions:
     locuteurs: BoutonLocuteurs | None = None
     locuteurs_en_cours: bool = False
     menu: tuple[EntreeMenu, ...] = field(default_factory=tuple)
+    # Échec non résolu : bandeau au-dessus de la barre, et ses boutons EN TÊTE de la
+    # barre, à la place de l'action principale (« Réessayer » devient le geste
+    # principal) — sauf quand la réunion a déjà son CR : « Copier le CR » reste alors
+    # principal et les boutons d'échec passent en contour, juste après.
+    bandeau: Bandeau | None = None
+    echec: tuple[BoutonEchec, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -107,6 +206,9 @@ class ContexteActions:
     a_transcription: bool = False               # transcription réelle (pas le marqueur)
     raccourci_transcrire: str = "⌘T"
     raccourci_supprimer: str = "⌫"
+    # Échec non résolu ; `etat` est alors l'état des FICHIERS (jamais `ECHEC`), pour que
+    # le reste de la barre suive « l'état précédent » (tableau §4.3, ligne Échec).
+    echec: EchecReunion | None = None
 
 
 def _variantes_prompts(ctx: ContexteActions) -> tuple[Variante, ...]:
@@ -209,8 +311,22 @@ def barre_actions(ctx: ContexteActions) -> BarreActions:
         en_cours = (LIBELLE_EN_COURS_TRANSCRIPTION_LOCALE if ctx.local
                     else LIBELLE_EN_COURS_TRANSCRIPTION)
     locuteurs, locuteurs_en_cours = _locuteurs(ctx)
+    principale = None if en_cours else _principale(ctx)
+    bandeau, echec = None, ()
+    if ctx.echec is not None and not en_cours:
+        bandeau, echec = bandeau_echec(ctx.echec), boutons_echec(ctx.echec)
+        avec_cr = ctx.etat is HistoryState.CR_DISPONIBLE
+        # Une seule file de jobs : « Réessayer » attend, comme l'action principale.
+        echec = tuple(
+            BoutonEchec(b.libelle, b.cle,
+                        b.style if not avec_cr or b.style == "danger" else "sec",
+                        actif=not (b.cle == REESSAYER and ctx.job_actif),
+                        tooltip=TOOLTIP_JOB_ACTIF if b.cle == REESSAYER and ctx.job_actif else "")
+            for b in echec)
+        if not avec_cr:
+            principale = None
     return BarreActions(
-        principale=None if en_cours else _principale(ctx),
+        principale=principale,
         en_cours=en_cours,
         # Comme la maquette : la transcription reste copiable pendant que le CR se
         # rédige (elle existe), pas pendant qu'elle se fait.
@@ -219,4 +335,6 @@ def barre_actions(ctx: ContexteActions) -> BarreActions:
         locuteurs=locuteurs,
         locuteurs_en_cours=locuteurs_en_cours,
         menu=_menu(ctx),
+        bandeau=bandeau,
+        echec=echec,
     )

@@ -94,6 +94,8 @@ class FenetrePrincipale(QMainWindow):
         self._index_pages: dict[int, int] = {}
         self._ajouter_page(PAGE_REUNION, self._reunion_view)
         self._ajouter_page(PAGE_PREFERENCES, self._preferences_view)
+        # « Vérifier le micro » d'un échec « aucun son » (docs/54 §4.8).
+        self._reunion_view.preferences_demandees.connect(self.afficher_preferences)
 
         toolbar = self._construire_toolbar()
 
