@@ -180,16 +180,6 @@ def _barre(vue: ReunionView, md=None) -> A.BarreActions:
     return detail.barre
 
 
-def _menu_plus(vue: ReunionView, md=None):
-    if md is not None:
-        _selectionner_md(vue, md)
-    return vue._panneau.menu_plus()
-
-
-def _entree(barre: A.BarreActions, libelle: str) -> A.EntreeMenu | None:
-    return next((e for e in barre.menu if e.libelle == libelle), None)
-
-
 def test_listing_exclut_locuteurs(qapp, machine, tmp_path):
     md = _reunion_avec_audio(tmp_path)
     chemin_locuteurs(md).write_text("loc", encoding="utf-8")
@@ -238,16 +228,6 @@ def test_transcrire_delegue_au_gestionnaire(qapp, machine, tmp_path):
 
 
 # ── Suppressions ─────────────────────────────────────────────────────────────
-
-def test_supprimer_audio_retire_les_pistes(qapp, machine, tmp_path, monkeypatch):
-    md = _reunion_avec_audio(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *a, **k: True)
-    vue._supprimer_audio_un(md)
-    assert not md.with_name("moi.wav").exists()
-    assert not md.with_name("systeme.wav").exists()
-    assert md.exists()
-
 
 def test_tout_supprimer_retire_md_locuteurs_audio(qapp, machine, tmp_path, monkeypatch):
     md = _reunion_avec_audio(tmp_path)
@@ -1521,67 +1501,90 @@ def test_apercu_de_la_transcription_sans_le_titre_ni_les_commentaires(qapp, mach
     assert "Bonjour" in vue._panneau.apercu.toPlainText()
 
 
-# ── Menu ⋯ réduit (tableau §4.3) ──────────────────────────────────────────────
+# ── Plus de menu ⋯ : corbeille de l'en-tête, liens de l'onglet Transcription ───
+# (test réel du 2026-11-28, écart à la maquette noté docs/54 §10)
 
-def test_menu_plus_transcrit(qapp, machine, tmp_path):
+def test_plus_de_bouton_menu_dans_la_barre(qapp, machine, tmp_path):
     md = _reunion_avec_audio(tmp_path)
     vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
                       gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
-    libelles = [a.text() for a in _menu_plus(vue, md).actions() if not a.isSeparator()]
-    # Mode local (défaut de la suite) : « Retranscrire avec Mistral ».
-    assert libelles == ["Retranscrire avec Mistral", "Supprimer l'audio (garde le texte)",
-                        "Supprimer la réunion"]
+    _selectionner_md(vue, md)
+    assert not hasattr(vue._panneau, "plus")
+    assert not hasattr(vue._panneau, "menu_plus")
 
 
-def test_menu_plus_audio_seul_supprimer_seulement(qapp, machine, tmp_path):
-    md = _reunion_en_attente(tmp_path)
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
-                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
-    assert [a.text() for a in _menu_plus(vue, md).actions()] == ["Supprimer la réunion"]
-
-
-def test_menu_retranscrire_lance_la_transcription_mistral(qapp, machine, tmp_path, monkeypatch):
-    md = _reunion_avec_audio(tmp_path)
-    vue, g, _ = _vue_transcription(tmp_path, machine)
-    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *_a, **k: True)
-    entree = _entree(_barre(vue, md), "Retranscrire avec Mistral")
-    assert entree.raccourci == rv_module._raccourci_transcrire_lisible()
-    action_par_libelle(vue._panneau.menu_plus(), "Retranscrire avec Mistral").trigger()
-    assert g.transcriptions == [md]
-
-
-def test_menu_retranscrire_sans_cle_ouvre_l_assistant(qapp, machine, tmp_path):
-    md = _reunion_avec_audio(tmp_path)
-    vue, _, _ = _vue_transcription(tmp_path, machine,
-                                   gestionnaire_cr=FauxGestionnaireCRMistral(dispo=False))
-    assert _entree(_barre(vue, md), "Retranscrire avec Mistral").cle == A.ASSISTANT_MISTRAL
-
-
-def test_menu_supprimer_l_audio_inactif_sans_audio(qapp, machine, tmp_path):
-    dossier = tmp_path / "2026-01-01_10-00-00"
-    dossier.mkdir()
-    md = dossier / "transcription.md"
-    md.write_text("# x\n\ntexte", encoding="utf-8")
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    assert _entree(_barre(vue, md), "Supprimer l'audio (garde le texte)").actif is False
-
-
-def test_menu_supprimer_la_reunion_efface_le_dossier(qapp, machine, tmp_path, monkeypatch):
+def test_corbeille_supprime_la_reunion(qapp, machine, tmp_path, monkeypatch):
     md = _reunion_avec_audio(tmp_path)
     vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
+    vue.show()
+    _selectionner_md(vue, md)
     monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *a, **k: True)
-    action_par_libelle(_menu_plus(vue, md), "Supprimer la réunion").trigger()
+    corbeille = vue._panneau.corbeille
+    assert corbeille.isVisibleTo(vue._panneau)
+    assert corbeille.toolTip().startswith("Supprimer la réunion")
+    corbeille.click()
     assert not md.parent.exists()
     # Plus aucune réunion : l'état vide « Votre première réunion » (docs/54 §4.10).
     assert vue._pile_detail.currentWidget() is vue._panneau_premiere
 
 
-def test_menu_supprimer_l_audio_garde_le_texte(qapp, machine, tmp_path, monkeypatch):
+def test_corbeille_annulee_ne_supprime_rien(qapp, machine, tmp_path, monkeypatch):
     md = _reunion_avec_audio(tmp_path)
     vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *a, **k: True)
-    action_par_libelle(_menu_plus(vue, md), "Supprimer l'audio (garde le texte)").trigger()
-    assert md.exists() and not md.with_name("moi.wav").exists()
+    _selectionner_md(vue, md)
+    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *a, **k: False)
+    vue._panneau.corbeille.click()
+    assert md.exists()
+
+
+def test_lien_retranscrire_dans_l_onglet_transcription_seulement(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path)
+    vue, _, _ = _vue_transcription(tmp_path, machine)
+    vue.show()
+    _selectionner_md(vue, md)
+    p = vue._panneau
+    p.choisir_onglet(ONGLET_TRANSCRIPTION)
+    assert p.retranscrire.isVisibleTo(p)
+    assert p.retranscrire.text() == "Retranscrire avec Mistral"   # mode local de la suite
+    assert rv_module._raccourci_transcrire_lisible() in p.retranscrire.toolTip()
+    p.choisir_onglet(ONGLET_CR)
+    assert not p.retranscrire.isVisibleTo(p)
+
+
+def test_lien_retranscrire_lance_la_transcription_mistral(qapp, machine, tmp_path, monkeypatch):
+    md = _reunion_avec_audio(tmp_path)
+    vue, g, _ = _vue_transcription(tmp_path, machine)
+    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *_a, **k: True)
+    _selectionner_md(vue, md)
+    vue._panneau.choisir_onglet(ONGLET_TRANSCRIPTION)
+    vue._panneau.retranscrire.click()
+    assert g.transcriptions == [md]
+
+
+def test_lien_retranscrire_sans_cle_ouvre_l_assistant(qapp, machine, tmp_path):
+    md = _reunion_avec_audio(tmp_path)
+    vue, _, _ = _vue_transcription(tmp_path, machine,
+                                   gestionnaire_cr=FauxGestionnaireCRMistral(dispo=False))
+    assert _barre(vue, md).retranscrire.cle == A.ASSISTANT_MISTRAL
+
+
+def test_lien_retranscrire_grise_sans_audio(qapp, machine, tmp_path):
+    dossier = tmp_path / "2026-01-01_10-00-00"
+    dossier.mkdir()
+    md = dossier / "transcription.md"
+    md.write_text("# x\n\ntexte", encoding="utf-8")
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
+    _selectionner_md(vue, md)
+    vue._panneau.choisir_onglet(ONGLET_TRANSCRIPTION)
+    assert not vue._panneau.retranscrire.isEnabled()
+
+
+def test_audio_seul_pas_de_lien_retranscrire(qapp, machine, tmp_path):
+    md = _reunion_en_attente(tmp_path)
+    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(),
+                      gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
+    assert _barre(vue, md).retranscrire is None
 
 
 def test_raccourci_supprimer_reste_local_a_la_liste(qapp, machine, tmp_path):
@@ -1651,7 +1654,10 @@ def test_local_locuteurs_nommes_bouton_disparait_menu_renommer(qapp, machine, tm
     vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
     barre = _barre(vue, md)
     assert barre.locuteurs is None
-    assert _entree(barre, "Renommer les locuteurs") is not None
+    assert barre.renommer_locuteurs
+    vue.show()
+    vue._panneau.choisir_onglet(ONGLET_TRANSCRIPTION)
+    assert vue._panneau.renommer_locuteurs.isVisibleTo(vue._panneau)
     # Aperçu : la version diarizée (les prénoms), pas la transcription brute.
     assert "Alix" in vue._panneau.detail().texte_transcription
 
@@ -1662,7 +1668,8 @@ def test_distant_aucun_bouton_locuteurs(qapp, machine, tmp_path, mode_distant):
                       gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
     barre = _barre(vue, md)
     assert barre.locuteurs is None
-    assert [e.libelle for e in barre.menu][0] == "Retranscrire"
+    assert barre.retranscrire.libelle == "Retranscrire"
+    assert not barre.renommer_locuteurs
 
 
 # ── En-tête : participants / association BlueMind (docs/54 §4.3, §4.6) ──────────
@@ -1855,17 +1862,6 @@ def test_selection_multiple_supprimer_efface_la_selection(qapp, machine, tmp_pat
     assert not a.exists() and not b.exists()
     # Plus aucune réunion : l'état vide « Votre première réunion » (docs/54 §4.10).
     assert vue._pile_detail.currentWidget() is vue._panneau_premiere
-
-
-def test_selection_multiple_supprimer_l_audio(qapp, machine, tmp_path, monkeypatch):
-    a = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
-    b = _reunion_avec_audio(tmp_path, nom="2026-01-02_11-00-00")
-    vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire())
-    _selectionner(vue, 0, 1)
-    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *a, **k: True)
-    vue._panneau_selection.bouton_audio.click()
-    assert a.exists() and b.exists()
-    assert not a.with_name("moi.wav").exists() and not b.with_name("moi.wav").exists()
 
 
 def test_selection_multiple_tout_deselectionner(qapp, machine, tmp_path):

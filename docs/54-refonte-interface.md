@@ -1524,3 +1524,32 @@ clavier natif macOS (Tab n'atteint les boutons que si « accès complet au clavi
 actif) ; ⌘Q (cf. point 17). Piège de test noté : un corps d'assistant retiré par
 `deleteLater` puis détruit dans la boucle imbriquée d'un test suivant fait un segfault —
 le test vide les suppressions différées lui-même.
+
+### Retours du test réel (2026-11-28/29)
+
+Premiers essais de Sylvain sur l'app (`make run`, puis DMG) :
+
+- **Clic dans la liste sans effet** : le modèle a plusieurs colonnes, `QListView` n'en
+  montre qu'une ; un clic ne sélectionnait que la colonne 0 et `selectedRows()` exige
+  toutes les colonnes — panneau toujours vide. `SelectRows` sur la vue ; 2 tests au
+  vrai clic souris (les tests sélectionnaient par programme avec `Rows`, qui coche
+  toutes les colonnes, et ne pouvaient pas le voir).
+- **« Associer à un événement BlueMind » en bordure pleine** : le pointillé de la
+  maquette, rendu par Qt, donnait un contour tremblé. Écart assumé.
+- **Plus de menu ⋯ (écart à la maquette, décidé avec Sylvain)** :
+  - « Supprimer la réunion » devient une **corbeille** en haut à droite, sur la ligne
+    du titre (alignée sur sa 1ʳᵉ ligne), même confirmation, ⌫ inchangé ;
+  - « Retranscrire » / « Retranscrire avec Mistral » (⌘T) et, en mode local, « Renommer
+    les locuteurs » deviennent des **liens de l'en-tête de l'onglet Transcription**,
+    à côté de « Ouvrir dans l'éditeur » — là où l'on regarde quand la transcription
+    est mauvaise ;
+  - **« Supprimer l'audio (garde le texte) » est retiré** partout (panneau et sélection
+    multiple) : jugé inutile. Si l'espace disque devient un sujet, une rétention
+    automatique de l'audio (réglage) serait la bonne réponse, pas un geste manuel.
+  - `BarreActions.menu` disparaît au profit de `retranscrire` / `renommer_locuteurs` /
+    `raccourci_supprimer`.
+- **CI** : `QKeySequence(StandardKey)` construit à l'import de `reunion_view.py`
+  segfaultait sous Linux (thème de plateforme absent avant `QApplication`) — libellés
+  calculés à l'appel + test statique ; deux tests rendus déterministes (état initial
+  de la case « journal détaillé », vrai par défaut sous Linux ; attente bornée au lieu
+  de 80 ms fixes sur le runner macOS).

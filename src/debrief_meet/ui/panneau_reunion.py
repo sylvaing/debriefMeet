@@ -365,6 +365,21 @@ class PanneauReunion(QWidget):
         self._crayon.clicked.connect(self.commencer_renommage)
         ligne_titre.addWidget(self._crayon, 0, Qt.AlignmentFlag.AlignVCenter)
         ligne_titre.addStretch(1)
+        # Corbeille en haut à droite (remplace « Supprimer la réunion » du menu ⋯,
+        # retiré au test réel du 2026-11-28) : alignée sur la 1ʳᵉ ligne du titre.
+        self.corbeille = QToolButton(self)
+        self.corbeille.setObjectName("corbeilleReunion")
+        self.corbeille.setAccessibleName("Supprimer la réunion")
+        self.corbeille.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.corbeille.setIcon(icone_svg_teintee(icone_phosphor("trash"), C.INK500, 18))
+        self.corbeille.setIconSize(QSize(18, 18))
+        self.corbeille.setFixedSize(34, 34)
+        self.corbeille.setStyleSheet(
+            f"QToolButton#corbeilleReunion {{ background: transparent; border: 1px solid transparent;"
+            f" border-radius: 8px; }}"
+            f"QToolButton#corbeilleReunion:hover {{ background: {C.DANGER_BG}; border-color: {C.DANGER_BG}; }}")
+        self.corbeille.clicked.connect(lambda: self.action_demandee.emit(A.SUPPRIMER, None))
+        ligne_titre.addWidget(self.corbeille, 0, Qt.AlignmentFlag.AlignTop)
         self._zone_titre = QWidget(self)
         self._zone_titre.setLayout(ligne_titre)
         ligne_titre.setContentsMargins(0, 0, 0, 0)
@@ -474,9 +489,6 @@ class PanneauReunion(QWidget):
         self.dossier = _bouton_icone("folder", "Ouvrir le dossier", self)
         self.dossier.clicked.connect(lambda: self.action_demandee.emit(A.OUVRIR_DOSSIER, None))
         barre.addWidget(self.dossier)
-        self.plus = _bouton_icone("dots-three", "Autres actions", self)
-        self.plus.clicked.connect(lambda: self._ouvrir_menu(self.menu_plus(), self.plus))
-        barre.addWidget(self.plus)
         self.toast = QLabel(self)
         self.toast.setStyleSheet(f"color: {C.SUCCESS_INK}; font-size: 13px; padding-left: 4px;")
         self.toast.hide()
@@ -505,6 +517,13 @@ class PanneauReunion(QWidget):
         self.regenerer = _lien("Régénérer…", self)
         self.regenerer.clicked.connect(lambda: self._ouvrir_menu(self.menu_regenerer(), self.regenerer))
         onglets.addWidget(self.regenerer, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.retranscrire = _lien("Retranscrire", self)
+        self.retranscrire.clicked.connect(self._sur_retranscrire)
+        onglets.addWidget(self.retranscrire, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.renommer_locuteurs = _lien("Renommer les locuteurs", self)
+        self.renommer_locuteurs.clicked.connect(
+            lambda: self.action_demandee.emit(A.NOMMER_LOCUTEURS, None))
+        onglets.addWidget(self.renommer_locuteurs, 0, Qt.AlignmentFlag.AlignVCenter)
         self.editeur = _lien("Ouvrir dans l'éditeur", self)
         self.editeur.clicked.connect(self._sur_editeur)
         onglets.addWidget(self.editeur, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -666,6 +685,8 @@ class PanneauReunion(QWidget):
 
     def _peindre_barre(self, barre: A.BarreActions) -> None:
         self._peindre_echec(barre)
+        self.corbeille.setToolTip("Supprimer la réunion" + (
+            f" ({barre.raccourci_supprimer})" if barre.raccourci_supprimer else ""))
         p = barre.principale
         self.principale.setVisible(p is not None)
         if p is not None:
@@ -697,6 +718,19 @@ class PanneauReunion(QWidget):
         # autres actions qui attendent.
         self.regenerer.setEnabled(not d.job_actif)
         self.regenerer.setToolTip(A.TOOLTIP_JOB_ACTIF if d.job_actif else "")
+        r = d.barre.retranscrire
+        sur_tr = onglet == ONGLET_TRANSCRIPTION
+        self.retranscrire.setVisible(sur_tr and r is not None)
+        if r is not None:
+            self.retranscrire.setText(r.libelle)
+            self.retranscrire.setEnabled(r.actif)
+            if d.job_actif:
+                self.retranscrire.setToolTip(A.TOOLTIP_JOB_ACTIF)
+            elif not r.actif:
+                self.retranscrire.setToolTip("L'audio de cette réunion a été supprimé.")
+            else:
+                self.retranscrire.setToolTip(f"Retranscrire l'audio ({r.raccourci})" if r.raccourci else "")
+        self.renommer_locuteurs.setVisible(sur_tr and d.barre.renommer_locuteurs)
         if onglet == ONGLET_CR:
             texte, fichier = d.texte_cr, d.fichier_cr
         else:
@@ -747,15 +781,6 @@ class PanneauReunion(QWidget):
                       note=_NOTE_FICHIER),
         ], self)
 
-    def menu_plus(self):
-        if self._detail is None:
-            return None
-        return construire_menu([
-            LigneMenu(e.libelle, lambda e=e: self.action_demandee.emit(e.cle, None),
-                      note=e.raccourci, note_mono=True, danger=e.danger, actif=e.actif,
-                      separateur_avant=e.separateur_avant)
-            for e in self._detail.barre.menu], self)
-
     def menu_regenerer(self):
         if self._detail is None or not self._detail.prompts or self._detail.job_actif:
             return None
@@ -775,6 +800,11 @@ class PanneauReunion(QWidget):
         b = self._detail.barre.locuteurs if self._detail else None
         if b is not None:
             self.action_demandee.emit(b.cle, None)
+
+    def _sur_retranscrire(self) -> None:
+        r = self._detail.barre.retranscrire if self._detail else None
+        if r is not None and r.actif:
+            self.action_demandee.emit(r.cle, None)
 
     def _sur_editeur(self) -> None:
         d = self._detail

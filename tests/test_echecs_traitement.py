@@ -493,19 +493,6 @@ def test_dialogue_supprimer_plusieurs_reunions(qapp, machine, tmp_path, monkeypa
     assert vue._modele.rowCount() == 2                       # refusé : rien n'a bougé
 
 
-def test_dialogue_supprimer_l_audio_annonce_la_place_liberee(qapp, machine, tmp_path, monkeypatch):
-    md = _reunion_avec_audio(tmp_path)
-    (md.parent / "moi.wav").write_bytes(b"\0" * 3_000_000)
-    vue, *_ = _vue(tmp_path, machine)
-    appels = _capturer_confirmer(monkeypatch)
-    vue._supprimer_audio_un(md)
-    k = appels[0]
-    assert k["titre"] == "Supprimer l’audio de cette réunion ?"
-    assert k["label_action"] == "Supprimer l’audio"
-    assert k["note"] == "Libère environ 3 Mo."
-    assert not (md.parent / "moi.wav").exists() and md.exists()
-
-
 def test_dialogue_remplacer_le_cr_cite_le_prompt(qapp, machine, tmp_path, monkeypatch):
     md = _reunion_avec_audio(tmp_path)
     chemin_cr_mistral(md).write_text("# CR", encoding="utf-8")

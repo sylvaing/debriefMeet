@@ -76,7 +76,7 @@ from debrief_meet.ui.panneau_reunion import (
     PanneauReunion,
 )
 from debrief_meet.ui.panneau_enregistrement import DetailEnregistrement, PanneauEnregistrement
-from debrief_meet.ui.panneau_selection import ElementSelection, PanneauSelection, note_audio_ignore
+from debrief_meet.ui.panneau_selection import ElementSelection, PanneauSelection
 from debrief_meet.ui.etats_vides import PanneauPremiereReunion
 from debrief_meet.ui.raccourci_lisible import icone_systeme, raccourci_reunion
 from debrief_meet.ui.status_pill import HistoryState, badge_pour_etat
@@ -127,16 +127,6 @@ def _liste_titres(titres: list[str], maximum: int = 4) -> str:
         return ", ".join(titres)
     reste = len(titres) - (maximum - 1)
     return ", ".join(titres[:maximum - 1]) + f" et {reste} autres"
-
-
-def _taille_mo(chemins: list[Path]) -> int:
-    total = 0
-    for chemin in chemins:
-        try:
-            total += chemin.stat().st_size
-        except OSError:
-            pass
-    return max(1, round(total / 1_000_000)) if total else 0
 
 
 def _sans_entete(texte: str) -> str:
@@ -251,7 +241,6 @@ class ReunionView(QWidget):
         self._panneau_selection = PanneauSelection(self)
         # Actions en masse : réutilisent les handlers unitaires avec chemin=None
         # (→ `_cibles(None)` = sélection), confirmation portant le décompte.
-        self._panneau_selection.supprimer_audio.connect(lambda: self._supprimer_audio_un(None))
         self._panneau_selection.supprimer.connect(lambda: self._tout_supprimer(None))
         self._panneau_selection.deselectionner.connect(self._liste.clearSelection)
         self._pile_detail.addWidget(self._panneau_selection)
@@ -510,8 +499,7 @@ class ReunionView(QWidget):
             return
         if len(chemins) > 1:
             self._panneau_selection.afficher(
-                [self._element_selection(c) for c in chemins],
-                audio_supprimable=sum(1 for c in chemins if self._audio_supprimable(c)))
+                [self._element_selection(c) for c in chemins])
             self._pile_detail.setCurrentIndex(_PAGE_SELECTION)
             return
         ligne = self._ligne(chemins[0])
@@ -664,8 +652,6 @@ class ReunionView(QWidget):
             self._nommer_locuteurs(chemin)
         elif cle == A.OUVRIR_DOSSIER:
             self._ouvrir(chemin.parent)
-        elif cle == A.SUPPRIMER_AUDIO:
-            self._supprimer_audio_un(chemin)
         elif cle == A.SUPPRIMER:
             self._tout_supprimer_un(chemin)
         elif cle == A.REESSAYER:
@@ -1290,61 +1276,6 @@ class ReunionView(QWidget):
         self.recharger()
 
     # ── Suppressions ────────────────────────────────────────────────────────────
-
-    def _audio_supprimable(self, chemin: Path) -> bool:
-        """« Supprimer l'audio (garde le texte) » n'a de sens que si un texte RESTE :
-        une réunion « Audio seul » perdrait tout (son marqueur n'est pas une
-        transcription), et un job en cours lit justement ces pistes (transcription,
-        locuteurs, CR qui retranscrit faute de texte)."""
-        ligne = self._ligne(chemin)
-        if ligne is None or ligne.en_cours or ligne.en_attente:
-            return False
-        if not pistes_audio_existantes(chemin):
-            return False
-        job = self._job_en_cours()[0]
-        return job is None or identite_reunion(job) != identite_reunion(chemin)
-
-    def _supprimer_audio_un(self, chemin: Path | None = None) -> None:
-        # chemin=None → cible la sélection courante (action en masse, docs/54 §4.4).
-        selection = self._cibles(chemin)
-        cibles = [c for c in selection if self._audio_supprimable(c)]
-        ignorees = len(selection) - len(cibles)
-        if not cibles:
-            dialogues.avertir(self, titre="Audio retenu",
-                              description="Aucun audio à supprimer : il faut une transcription "
-                              "à garder, et aucun traitement en cours.")
-            return
-        n = len(cibles)
-        pistes = [piste for c in cibles for piste in pistes_audio_existantes(c)]
-        mo = _taille_mo(pistes)
-        if n == 1:
-            titre = "Supprimer l’audio de cette réunion ?"
-            description = ("La transcription et le compte-rendu sont conservés. Sans audio, "
-                           "la réunion ne pourra plus être retranscrite ni ses locuteurs "
-                           "identifiés.")
-        else:
-            titre = f"Supprimer l’audio de {n} réunions ?"
-            description = ("Les transcriptions et les comptes-rendus sont conservés. Sans "
-                           "audio, ces réunions ne pourront plus être retranscrites ni leurs "
-                           "locuteurs identifiés.")
-        notes = []
-        if mo:
-            notes.append(f"Libère environ {mo} Mo.")
-        if ignorees:
-            notes.append(note_audio_ignore(ignorees))
-        confirme = dialogues.confirmer(
-            self, titre=titre, description=description,
-            label_action="Supprimer l’audio", icone="microphone-slash",
-            note=" ".join(notes))
-        if not confirme:
-            return
-        for c in cibles:
-            for p in pistes_audio_existantes(c):
-                try:
-                    p.unlink()
-                except OSError:
-                    pass
-        self.recharger()
 
     def _tout_supprimer_un(self, chemin: Path) -> None:
         self._tout_supprimer(chemin)

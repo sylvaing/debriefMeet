@@ -8,7 +8,7 @@ spec (`tests/test_actions_reunion.py`).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum, auto
 
 from debrief_meet.core.erreurs_traitement import Categorie, ErreurTraitement
@@ -28,7 +28,6 @@ IDENTIFIER_LOCUTEURS = "identifier_locuteurs"
 ASSISTANT_LOCUTEURS = "assistant_locuteurs"  # modèle de diarization absent
 NOMMER_LOCUTEURS = "nommer_locuteurs"
 OUVRIR_DOSSIER = "ouvrir_dossier"
-SUPPRIMER_AUDIO = "supprimer_audio"
 SUPPRIMER = "supprimer"
 # Échec d'un traitement (docs/54 §4.8)
 REESSAYER = "reessayer"                      # relance le traitement qui a échoué
@@ -179,7 +178,12 @@ class BarreActions:
     copier_transcription: bool = False
     locuteurs: BoutonLocuteurs | None = None
     locuteurs_en_cours: bool = False
-    menu: tuple[EntreeMenu, ...] = field(default_factory=tuple)
+    # Plus de menu ⋯ (test réel du 2026-11-28, écart à la maquette noté docs/54 §10) :
+    # « Supprimer » est la corbeille de l'en-tête, toujours là ; « Retranscrire » et
+    # « Renommer les locuteurs » sont des liens de l'onglet Transcription.
+    retranscrire: EntreeMenu | None = None
+    renommer_locuteurs: bool = False
+    raccourci_supprimer: str = ""        # infobulle de la corbeille
     # Échec non résolu : bandeau au-dessus de la barre, et ses boutons EN TÊTE de la
     # barre, à la place de l'action principale (« Réessayer » devient le geste
     # principal) — sauf quand la réunion a déjà son CR : « Copier le CR » reste alors
@@ -264,24 +268,16 @@ def _principale(ctx: ContexteActions) -> ActionPrincipale | None:
     return None
 
 
-def _menu(ctx: ContexteActions) -> tuple[EntreeMenu, ...]:
-    supprimer = EntreeMenu("Supprimer la réunion", SUPPRIMER,
-                           raccourci=ctx.raccourci_supprimer, danger=True)
-    if ctx.etat not in (HistoryState.TRANSCRIT, HistoryState.CR_DISPONIBLE):
-        return (supprimer,)
-    entrees: list[EntreeMenu] = []
-    if ctx.mistral is not None:
-        entrees.append(EntreeMenu(
-            "Retranscrire avec Mistral" if ctx.local else "Retranscrire",
-            TRANSCRIRE_MISTRAL if ctx.mistral else ASSISTANT_MISTRAL,
-            raccourci=ctx.raccourci_transcrire,
-            actif=ctx.audio and not ctx.job_actif))
-    if ctx.local and ctx.locuteurs is EtatLocuteurs.NOMMES:
-        entrees.append(EntreeMenu("Renommer les locuteurs", NOMMER_LOCUTEURS))
-    entrees.append(EntreeMenu("Supprimer l'audio (garde le texte)", SUPPRIMER_AUDIO,
-                              danger=True, actif=ctx.audio, separateur_avant=bool(entrees)))
-    entrees.append(supprimer)
-    return tuple(entrees)
+def _retranscrire(ctx: ContexteActions) -> EntreeMenu | None:
+    """Lien « Retranscrire » de l'onglet Transcription : réunion transcrite, interco
+    Mistral présente (sans clé, il ouvre l'assistant)."""
+    if ctx.etat not in (HistoryState.TRANSCRIT, HistoryState.CR_DISPONIBLE) or ctx.mistral is None:
+        return None
+    return EntreeMenu(
+        "Retranscrire avec Mistral" if ctx.local else "Retranscrire",
+        TRANSCRIRE_MISTRAL if ctx.mistral else ASSISTANT_MISTRAL,
+        raccourci=ctx.raccourci_transcrire,
+        actif=ctx.audio and not ctx.job_actif)
 
 
 def _locuteurs(ctx: ContexteActions) -> tuple[BoutonLocuteurs | None, bool]:
@@ -334,7 +330,10 @@ def barre_actions(ctx: ContexteActions) -> BarreActions:
                               or (ctx.etat is HistoryState.CR_EN_COURS and ctx.a_transcription)),
         locuteurs=locuteurs,
         locuteurs_en_cours=locuteurs_en_cours,
-        menu=_menu(ctx),
+        retranscrire=_retranscrire(ctx),
+        raccourci_supprimer=ctx.raccourci_supprimer,
+        renommer_locuteurs=(ctx.local and ctx.locuteurs is EtatLocuteurs.NOMMES
+                            and ctx.etat in (HistoryState.TRANSCRIT, HistoryState.CR_DISPONIBLE)),
         bandeau=bandeau,
         echec=echec,
     )

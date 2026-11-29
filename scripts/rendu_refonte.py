@@ -264,15 +264,11 @@ def _rendre_chantier_2(sortie: Path, racine: Path) -> list[Path]:
         capture(fen, nom)
     selectionner(fen, ch[0])
     panneau = fen._reunion_view._panneau
-    _rendre_menu(panneau.menu_plus(), sortie / "10_menu_plus_cr.png")
-    rendus.append(sortie / "10_menu_plus_cr.png")
     _rendre_menu(panneau.menu_principale(), sortie / "11_menu_fleche_copier_cr.png")
     rendus.append(sortie / "11_menu_fleche_copier_cr.png")
     _rendre_menu(panneau.menu_copie(), sortie / "12_menu_copier_transcription.png")
     rendus.append(sortie / "12_menu_copier_transcription.png")
     selectionner(fen, ch[2])
-    _rendre_menu(panneau.menu_plus(), sortie / "14_menu_plus_audio.png")
-    rendus.append(sortie / "14_menu_plus_audio.png")
     # Sélection multiple
     selectionner(fen, ch[0], ch[2], ch[5])
     capture(fen, "05_selection_multiple")
@@ -318,8 +314,6 @@ def _rendre_chantier_2(sortie: Path, racine: Path) -> list[Path]:
     capture(fen, "20_local_nommer")
     selectionner(fen, ch[1])
     capture(fen, "21_local_identifier")
-    _rendre_menu(fen._reunion_view._panneau.menu_plus(), sortie / "22_local_menu_plus.png")
-    rendus.append(sortie / "22_local_menu_plus.png")
     fen._recording_controller._timer.stop()
     fen, ch = fenetre_pour(mode_transcription.LOCAL, "local_diar", diar_job=1, diar_type="diarization")
     selectionner(fen, ch[1])
@@ -403,10 +397,6 @@ def _rendre_chantier_3(sortie: Path, racine: Path) -> list[Path]:
             description="Point hebdo commerce, Réunion du 25 nov., Atelier partenaires — "
             "transcriptions, comptes-rendus et audio compris. C’est définitif.",
             label_action="Supprimer les 3", icone="trash")),
-        ("52_dlg_supprimer_audio", dict(titre="Supprimer l’audio de cette réunion ?",
-            description="La transcription et le compte-rendu sont conservés. Sans audio, la réunion "
-            "ne pourra plus être retranscrite ni ses locuteurs identifiés.",
-            label_action="Supprimer l’audio", icone="microphone-slash", note="Libère environ 40 Mo.")),
         ("53_dlg_remplacer_cr", dict(titre="Remplacer le compte-rendu ?",
             description="Le CR actuel sera remplacé par une nouvelle version rédigée avec le modèle "
             "« CR simple ».", label_action="Remplacer", icone="notebook",

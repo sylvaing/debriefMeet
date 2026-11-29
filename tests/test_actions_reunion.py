@@ -15,10 +15,6 @@ def _ctx(etat, **k):
     return A.ContexteActions(etat=etat, **k)
 
 
-def _menu(barre):
-    return [e.libelle for e in barre.menu]
-
-
 # ── Action principale (tableau « Barre d'actions ») ─────────────────────────────
 
 @pytest.mark.parametrize("local", [False, True])
@@ -71,7 +67,7 @@ def test_transcrit_sans_cle_assistant_et_jamais_grise():
 def test_transcrit_sans_interco_mistral_pas_d_action_principale():
     b = A.barre_actions(_ctx(E.TRANSCRIT, mistral=None))
     assert b.principale is None
-    assert "Retranscrire" not in _menu(b)
+    assert b.retranscrire is None
 
 
 def test_cr_disponible_copier_le_cr_trois_formats():
@@ -94,7 +90,7 @@ def test_jobs_indicateur_sans_bouton(etat, local, libelle):
     b = A.barre_actions(_ctx(etat, local=local, a_transcription=True))
     assert b.principale is None
     assert b.en_cours == libelle
-    assert _menu(b) == ["Supprimer la réunion"]
+    assert b.retranscrire is None
 
 
 def test_copier_la_transcription_pendant_le_cr_seulement_si_elle_existe():
@@ -107,7 +103,7 @@ def test_un_job_actif_desactive_les_lancements():
     b = A.barre_actions(_ctx(E.TRANSCRIT, job_actif=True))
     assert b.principale.actif is False and b.principale.tooltip == A.TOOLTIP_JOB_ACTIF
     assert b.principale.variantes == ()
-    assert next(e for e in b.menu if e.cle == A.TRANSCRIRE_MISTRAL).actif is False
+    assert b.retranscrire.actif is False
     # Copier un CR existant n'est pas un job : toujours possible.
     assert A.barre_actions(_ctx(E.CR_DISPONIBLE, job_actif=True)).principale.actif
 
@@ -116,43 +112,45 @@ def test_ligne_en_cours_aucune_action():
     assert A.barre_actions(_ctx(E.EN_COURS)) == A.BarreActions()
 
 
-# ── Menu ⋯ (tableau « Menu ⋯ ») ─────────────────────────────────────────────────
+# ── Retranscrire / Renommer (liens de l'onglet Transcription) et corbeille ──────
+# Plus de menu ⋯ depuis le test réel du 2026-11-28 (écart à la maquette, docs/54 §10).
 
 @pytest.mark.parametrize("etat", [E.TRANSCRIT, E.CR_DISPONIBLE])
-def test_menu_transcrit_et_cr_distant(etat):
+def test_retranscrire_distant(etat):
     b = A.barre_actions(_ctx(etat, raccourci_transcrire="⌘T", raccourci_supprimer="⌫"))
-    assert _menu(b) == ["Retranscrire", "Supprimer l'audio (garde le texte)", "Supprimer la réunion"]
-    retr, audio, supp = b.menu
-    assert retr.raccourci == "⌘T" and not retr.danger
-    assert audio.separateur_avant and audio.danger
-    assert supp.raccourci == "⌫" and supp.danger
+    assert (b.retranscrire.libelle, b.retranscrire.cle) == ("Retranscrire", A.TRANSCRIRE_MISTRAL)
+    assert b.retranscrire.raccourci == "⌘T" and b.retranscrire.actif
+    assert b.raccourci_supprimer == "⌫"
+    assert not b.renommer_locuteurs
 
 
-def test_menu_local_retranscrire_avec_mistral_et_renommer_si_nommes():
+def test_local_retranscrire_avec_mistral_et_renommer_si_nommes():
     b = A.barre_actions(_ctx(E.CR_DISPONIBLE, local=True, locuteurs=A.EtatLocuteurs.NOMMES))
-    assert _menu(b) == ["Retranscrire avec Mistral", "Renommer les locuteurs",
-                        "Supprimer l'audio (garde le texte)", "Supprimer la réunion"]
+    assert b.retranscrire.libelle == "Retranscrire avec Mistral"
+    assert b.renommer_locuteurs
 
 
-def test_menu_local_pas_de_renommer_tant_que_non_nommes():
+def test_local_pas_de_renommer_tant_que_non_nommes():
     b = A.barre_actions(_ctx(E.TRANSCRIT, local=True, locuteurs=A.EtatLocuteurs.DETECTES))
-    assert "Renommer les locuteurs" not in _menu(b)
+    assert not b.renommer_locuteurs
 
 
 @pytest.mark.parametrize("etat", [E.AUDIO_SEUL, E.CR_EN_COURS, E.TRANSCRIPTION_EN_COURS])
-def test_menu_audio_seul_et_en_cours_supprimer_seulement(etat):
-    assert _menu(A.barre_actions(_ctx(etat))) == ["Supprimer la réunion"]
+def test_audio_seul_et_en_cours_ni_retranscrire_ni_renommer(etat):
+    b = A.barre_actions(_ctx(etat, local=True, locuteurs=A.EtatLocuteurs.NOMMES))
+    assert b.retranscrire is None and not b.renommer_locuteurs
 
 
-def test_menu_supprimer_l_audio_inactif_sans_audio():
-    b = A.barre_actions(_ctx(E.TRANSCRIT, audio=False))
-    entree = next(e for e in b.menu if e.cle == A.SUPPRIMER_AUDIO)
-    assert entree.actif is False
+def test_retranscrire_inactif_sans_audio():
+    assert A.barre_actions(_ctx(E.TRANSCRIT, audio=False)).retranscrire.actif is False
 
 
-def test_menu_retranscrire_sans_cle_mene_a_l_assistant():
-    b = A.barre_actions(_ctx(E.TRANSCRIT, mistral=False))
-    assert b.menu[0].cle == A.ASSISTANT_MISTRAL
+def test_retranscrire_sans_cle_mene_a_l_assistant():
+    assert A.barre_actions(_ctx(E.TRANSCRIT, mistral=False)).retranscrire.cle == A.ASSISTANT_MISTRAL
+
+
+def test_retranscrire_absent_sans_interco_mistral():
+    assert A.barre_actions(_ctx(E.TRANSCRIT, mistral=None)).retranscrire is None
 
 
 # ── Locuteurs (mode local) ─────────────────────────────────────────────────────
