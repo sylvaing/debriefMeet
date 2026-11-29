@@ -1,7 +1,7 @@
 """Volet gauche de la fenêtre (docs/54 §4.2) : filtres en puces, groupes par période,
 lignes **sans aucun bouton**.
 
-- `ProxyReunions` : recherche sur le titre + filtre (Toutes / Sans CR / Non associées).
+- `ProxyReunions` : recherche sur le titre + filtre (Toutes / Sans CR / À associer).
 - `DelegueLigneReunion` : peint une ligne (icône, titre, `date · durée`, calendrier si
   associée, pastille d'état) et, au-dessus de la PREMIÈRE ligne de chaque groupe,
   l'en-tête du groupe. L'en-tête vit dans la ligne plutôt que dans une ligne de modèle
@@ -47,8 +47,14 @@ FILTRE_NON_ASSOCIEES = "non_associees"
 _LIBELLES_FILTRES = (
     (FILTRE_TOUTES, "Toutes"),
     (FILTRE_SANS_CR, "Sans CR"),
-    (FILTRE_NON_ASSOCIEES, "Non associées"),
+    # « À associer » et non « Non associées » (maquette) : avec des compteurs à 3
+    # chiffres, la 3ᵉ puce sortait du volet (test réel du 2026-11-29).
+    (FILTRE_NON_ASSOCIEES, "À associer"),
 )
+_INFOBULLES_FILTRES = {
+    FILTRE_SANS_CR: "Réunions qui n'ont pas encore de compte-rendu",
+    FILTRE_NON_ASSOCIEES: "Réunions qui ne sont reliées à aucun événement BlueMind",
+}
 
 LARGEUR_VOLET = 372
 _MARGE_X = 20
@@ -292,13 +298,13 @@ class _Puce(QPushButton):
 
     def definir_compte(self, n: int) -> None:
         self._compte = n
-        self.setText(f"{self._libelle}  {n}")
+        self.setText(f"{self._libelle} {n}")
         self._styler()
 
     def _styler(self) -> None:
         actif = self.isChecked()
         self.setStyleSheet(
-            "QPushButton { height: 28px; padding: 0 10px; border-radius: 15px; font-size: 13px;"
+            "QPushButton { height: 28px; padding: 0 8px; border-radius: 15px; font-size: 13px;"
             f" border: 1px solid {C.ACCENT if actif else C.BORDER};"
             f" background: {C.ACCENT_SOFT if actif else C.SURFACE};"
             f" color: {C.ACCENT_INK if actif else C.INK700};"
@@ -312,10 +318,11 @@ class BarreFiltres(QWidget):
         super().__init__(parent)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(_MARGE_X, 14, _MARGE_X, 6)
-        lay.setSpacing(6)
+        lay.setSpacing(4)
         self.puces: dict[str, _Puce] = {}
         for cle, libelle in _LIBELLES_FILTRES:
             puce = _Puce(libelle, self)
+            puce.setToolTip(_INFOBULLES_FILTRES.get(cle, ""))
             puce.clicked.connect(lambda _c=False, k=cle: self.choisir(k))
             lay.addWidget(puce)
             self.puces[cle] = puce

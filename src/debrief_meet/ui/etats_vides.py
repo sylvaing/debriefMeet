@@ -26,8 +26,8 @@ from PySide6.QtWidgets import (
 from debrief_meet.ui.icones import icone_phosphor, icone_svg_teintee
 from debrief_meet.ui.theme import C, MONO, SANS
 
-# Message du filtre vide, par filtre (le libellé « Non associées » n'est pas dans la
-# maquette : décidé ici, docs/54 §10 chantier 9).
+# Message du filtre vide, par filtre (le message du filtre « À associer » n'est pas
+# dans la maquette : décidé ici, docs/54 §10 chantier 9).
 TEXTES_FILTRE_VIDE = {
     "sans_cr": ("Tout a son compte-rendu", "Aucune réunion ne reste à traiter."),
     "non_associees": ("Toutes les réunions sont associées",

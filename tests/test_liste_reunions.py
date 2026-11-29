@@ -154,3 +154,33 @@ def test_rendu_des_lignes_sans_exception(qapp, tmp_path):
     modele.definir_ligne_en_cours(True, 65)
     image = volet.grab().toImage()
     assert not image.isNull()
+
+
+# ── Les 3 puces de filtre tiennent dans le volet (test réel du 2026-11-29) ───────
+# « Non associées 113 » sortait du volet : la 3ᵉ puce était rognée à gauche. Mesuré
+# avec la police et la feuille de style réelles, à 4 chiffres (pire cas plausible).
+
+def test_les_trois_puces_tiennent_dans_le_volet_a_4_chiffres(qapp):
+    from debrief_meet.ui import liste_reunions as L
+    from debrief_meet.ui import theme
+    from debrief_meet.ui.polices import charger_polices
+    charger_polices(qapp)
+    theme.charger_theme(qapp)
+    barre = L.BarreFiltres()
+    for puce in barre.puces.values():
+        puce.definir_compte(1888)
+        puce.ensurePolished()
+    lay = barre.layout()
+    marges = lay.contentsMargins()
+    dispo = (L.LARGEUR_VOLET - marges.left() - marges.right()
+             - lay.spacing() * (len(barre.puces) - 1))
+    largeur = sum(p.sizeHint().width() for p in barre.puces.values())
+    assert largeur <= dispo, f"puces {largeur} px > volet {dispo} px"
+
+
+def test_libelle_et_infobulle_du_filtre_a_associer(qapp):
+    from debrief_meet.ui import liste_reunions as L
+    puce = L.BarreFiltres().puces[L.FILTRE_NON_ASSOCIEES]
+    puce.definir_compte(12)
+    assert puce.text() == "À associer 12"
+    assert "BlueMind" in puce.toolTip()

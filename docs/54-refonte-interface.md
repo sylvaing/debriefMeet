@@ -1548,6 +1548,11 @@ Premiers essais de Sylvain sur l'app (`make run`, puis DMG) :
     automatique de l'audio (réglage) serait la bonne réponse, pas un geste manuel.
   - `BarreActions.menu` disparaît au profit de `retranscrire` / `renommer_locuteurs` /
     `raccourci_supprimer`.
+- **Filtre « Non associées » → « À associer »** (écart à la maquette) : avec des
+  compteurs à 3 chiffres, la 3ᵉ puce sortait du volet et son libellé était rogné.
+  Libellé raccourci, une seule espace avant le compteur, marge intérieure 10 → 8 px,
+  espacement 6 → 4 px, infobulles sur « Sans CR » et « À associer » ; un test vérifie,
+  avec la police et la feuille de style réelles, que les 3 puces tiennent à 4 chiffres.
 - **CI** : `QKeySequence(StandardKey)` construit à l'import de `reunion_view.py`
   segfaultait sous Linux (thème de plateforme absent avant `QApplication`) — libellés
   calculés à l'appel + test statique ; deux tests rendus déterministes (état initial
