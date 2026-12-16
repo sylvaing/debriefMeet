@@ -32,6 +32,7 @@ from PySide6.QtCore import (
     QTimer,
     QUrl,
     Signal,
+    Slot,
 )
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut, QTextDocument
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QStackedWidget, QWidget
@@ -43,7 +44,7 @@ from debrief_meet.core.bluemind.matching import evenements_correspondants
 from debrief_meet.core.bluemind.store import Evenement, StoreCalendrier
 from debrief_meet.core.bluemind.sync import SynchroCalendrier
 from debrief_meet.core.config import Config
-from debrief_meet.core.erreurs_traitement import ErreurTraitement, depuis_message
+from debrief_meet.core.erreurs_traitement import Categorie, ErreurTraitement, depuis_message
 from debrief_meet.core.fichiers import (
     chemin_cr_mistral,
     chemin_locuteurs,
@@ -57,14 +58,17 @@ from debrief_meet.core.fichiers import (
     titre_reunion,
     transcription_en_attente,
 )
+from debrief_meet.core.file_traitements import Ajout, Element, Etape, Fin, objectif
 from debrief_meet.core.markdown_html import convertir
 from debrief_meet.core.modes import MachineEtats, Mode
 from debrief_meet.platform.interfaces import PressePapiers
 from debrief_meet.ui import actions_reunion as A
-from debrief_meet.ui import dialogues
+from debrief_meet.ui import dialogues, textes_file
+from debrief_meet.ui.bandeau_file import TON_JOB, TON_PAUSE, EtatBandeau, LigneFile
 from debrief_meet.ui.capture_model import JOB_CR_MISTRAL, CaptureModel
 from debrief_meet.ui.dates_fr import date_longue, titre_par_defaut
 from debrief_meet.ui.gestionnaire_diarization import GestionnaireDiarization
+from debrief_meet.ui.gestionnaire_file import GestionnaireFile
 from debrief_meet.ui.generateur_cr_mistral import (
     TACHE_TRANSCRIPTION,
     GestionnaireCRMistral,
@@ -120,6 +124,13 @@ _PAGE_VIDE, _PAGE_DETAIL, _PAGE_SELECTION, _PAGE_ENREGISTREMENT, _PAGE_PREMIERE 
 # « Ouvrir la console Mistral ↗ » d'un 402 : la même console que l'assistant.
 URL_CONSOLE_MISTRAL = "https://console.mistral.ai"
 
+_TACHES_ETAPE = {
+    Etape.CR: A.TACHE_CR,
+    Etape.TRANSCRIPTION_MISTRAL: A.TACHE_TRANSCRIPTION_MISTRAL,
+    Etape.TRANSCRIPTION_LOCALE: A.TACHE_TRANSCRIPTION_LOCALE,
+    Etape.LOCUTEURS: A.TACHE_LOCUTEURS,
+}
+
 _LIBELLES_TACHE = {
     A.TACHE_CR: "CR Mistral",
     A.TACHE_TRANSCRIPTION_MISTRAL: "Transcription Mistral",
@@ -159,6 +170,8 @@ class ReunionView(QWidget):
     # « Vérifier le micro » (échec « aucun son », docs/54 §4.8) : la fenêtre ouvre ses
     # Préférences — la vue ne connaît pas la page voisine.
     preferences_demandees = Signal()
+    # « Choisir un autre modèle » d'une file en pause : titre de la section à ouvrir.
+    section_demandee = Signal(str)
     # Une réunion vient d'être ouverte (sélection d'une seule ligne) — l'icône de tray
     # retire alors sa pastille « à voir » / « en échec » (docs/54 §4.12).
     reunion_ouverte = Signal(object)  # Path du transcription.md
@@ -182,6 +195,7 @@ class ReunionView(QWidget):
         gestionnaire_cr_mistral: GestionnaireCRMistral | None = None,
         synchro_bluemind: SynchroCalendrier | None = None,
         parent: QWidget | None = None,
+        file: GestionnaireFile | None = None,
     ) -> None:
         super().__init__(parent)
         self._config = config
@@ -190,6 +204,11 @@ class ReunionView(QWidget):
         self._gestionnaire = gestionnaire
         self._store_bluemind = store_bluemind
         self._gestionnaire_cr_mistral = gestionnaire_cr_mistral
+        # Tout traitement passe par la file, partagée avec l'icône et la sortie. Sans file
+        # fournie (tests, rendus), la vue a la sienne ; dans les deux cas elle est branchée
+        # sur les gestionnaires AVANT la vue, qui lit `derniere_fin` dans ses handlers.
+        self.file = file if file is not None else GestionnaireFile(
+            config, gestionnaire, gestionnaire_cr_mistral, self)
         # Sert **uniquement** à rafraîchir la réplique avant la proposition d'association
         # du flux CR (docs/42 §4.1) : la détection reste locale, sur `_store_bluemind`.
         self._synchro_bluemind = synchro_bluemind
@@ -204,16 +223,13 @@ class ReunionView(QWidget):
         self._titre_actif: str | None = None
         self._secondes_enr = 0
         self._enregistrement = False
-        # Ce que chaque gestionnaire a lancé (tâche, prompt ponctuel), noté à `demarre` :
-        # à l'échec, son `_type_job` est déjà remis à None, or « Réessayer » doit savoir
-        # quoi relancer.
-        self._lance_diar: str | None = None
-        self._prompt_cr_lance: str | None = None
 
         self._modele = CaptureModel(self._dossier(), parent=self)
         self._construire_ui()
         self._cabler_gestionnaire()
         self._cabler_gestionnaire_cr_mistral()
+        self.file.change.connect(self.recharger)
+        self.file.refusee.connect(self._sur_traitement_refuse)
         self._installer_surveillance()
         self.recharger()
 
@@ -228,6 +244,10 @@ class ReunionView(QWidget):
         self._volet.effacement_recherche_demande.connect(self.recherche_effacee)
         self._proxy = self._volet.proxy
         self._liste = self._volet.vue
+        self._bandeau_file = self._volet.bandeau_file
+        self._bandeau_file.action.connect(self._sur_action_file)
+        self._bandeau_file.retrait_demande.connect(self.file.retirer)
+        self._bandeau_file.vidage_demande.connect(self.file.vider)
         # Sans BlueMind, toutes les réunions sont « non associées » : la puce ne
         # trierait rien.
         self._volet.filtres.definir_non_associees_visible(self._store_bluemind is not None)
@@ -404,11 +424,15 @@ class ReunionView(QWidget):
         self._en_rechargement = True
         try:
             self._modele.definir_job_en_cours(*self._job_en_cours())
+            self._modele.definir_file(
+                {e.identite: rang for rang, e in enumerate(self.file.en_attente(), 1)},
+                self.file.pause() is not None)
             self._modele.recharger()
             self._volet.filtres.definir_compteurs(self._modele.lignes())
             self._restaurer_selection(selection, en_cours)
         finally:
             self._en_rechargement = False
+        self._bandeau_file.afficher(self._etat_bandeau())
         self._rafraichir_panneau()
         self.reunions_listees.emit(frozenset(
             identite_reunion(l.chemin) for l in self._modele.lignes() if not l.en_cours))
@@ -457,10 +481,8 @@ class ReunionView(QWidget):
             self._liste.scrollTo(premier)
 
     def _job_en_cours(self) -> tuple[Path | None, str | None]:
-        """(réunion, type) du job a posteriori en cours. Les deux gestionnaires sont
-        exclusifs en pratique (chacun refuse de démarrer si l'autre tourne, via
-        `un_job_tourne`), mais Mistral est interrogé d'abord : c'est le seul dont le
-        job peut durer sans que `_gestionnaire` en sache quoi que ce soit."""
+        """(réunion, type) du job a posteriori en cours. La file n'en lance qu'un à la
+        fois ; Mistral est interrogé d'abord pour avoir un ordre stable."""
         if self._gestionnaire_cr_mistral is not None:
             chemin = self._gestionnaire_cr_mistral.job_en_cours()
             if chemin is not None:
@@ -565,7 +587,7 @@ class ReunionView(QWidget):
         locuteurs, nb = self._etat_locuteurs(ligne)
         etat = self._modele.etat_affiche(ligne)
         echec = self._modele.echec_de(ligne.chemin)
-        if etat is HistoryState.ECHEC:
+        if etat in (HistoryState.ECHEC, HistoryState.EN_ATTENTE, HistoryState.EN_PAUSE):
             etat = ligne.etat          # le reste de la barre suit l'état des fichiers
         return A.ContexteActions(
             etat=etat,
@@ -582,7 +604,9 @@ class ReunionView(QWidget):
                                and self._gestionnaire.diarization_prete()),
             moteur_local=(local and self._gestionnaire is not None
                           and self._gestionnaire.disponible()),
-            job_actif=self._job_en_cours()[0] is not None,
+            job_ici=self._job_en_cours()[0] == ligne.chemin,
+            prochain_rang=self.file.prochain_rang(),
+            attente=self._attente_de(ligne.chemin),
             a_transcription=not ligne.en_attente,
             importee=est_importee(ligne.chemin),
             raccourci_transcrire=_raccourci_transcrire_lisible(),
@@ -625,7 +649,8 @@ class ReunionView(QWidget):
             prompts=tuple((t, c, i == actif) for i, (t, c) in enumerate(prompts)),
             regenerer=bool(self._gestionnaire_cr_mistral is not None
                            and self._gestionnaire_cr_mistral.disponible()),
-            job_actif=self._job_en_cours()[0] is not None,
+            job_ici=self._job_en_cours()[0] == chemin,
+            vide_attente=self._vide_attente(chemin),
             renommable=chemin != self._chemin_actif,
             importee=est_importee(chemin),
         )
@@ -673,6 +698,8 @@ class ReunionView(QWidget):
             self._tout_supprimer_un(chemin)
         elif cle == A.REESSAYER:
             self._reessayer(chemin)
+        elif cle == A.RETIRER_DE_LA_FILE:
+            self.file.retirer(chemin)
         elif cle == A.COPIER_DETAIL:
             toast = "Détail copié" if self._copier_detail(chemin) else None
         elif cle == A.OUVRIR_CONSOLE_MISTRAL:
@@ -696,14 +723,101 @@ class ReunionView(QWidget):
         self.recharger()
         return reussi
 
+    # ── File de traitements (ticket #17) ───────────────────────────────────────
+
+    def titre_dans_la_file(self, element: Element) -> str:
+        """Titre d'une réunion de la file, même si un filtre ou la recherche la cache."""
+        md = resoudre_chemin_reunion(element.md)
+        ligne = self._ligne(md)
+        if ligne is not None:
+            return ligne.titre_affiche
+        debut = date_heure_reunion(md)
+        return titre_reunion(md) or (titre_par_defaut(debut) if debut else md.parent.name)
+
+    def _etat_bandeau(self) -> EtatBandeau | None:
+        attente, courant = self.file.en_attente(), self.file.en_cours()
+        pause = self.file.pause()
+        if not attente and courant is None:
+            return None
+        lignes = tuple(LigneFile(e.md, self.titre_dans_la_file(e), objectif(e)) for e in attente)
+        if pause is not None:
+            texte = textes_file.PAUSES[pause.erreur.categorie]
+            boutons = ([texte.geste] if texte.geste else []) + [("Reprendre", textes_file.REPRENDRE)]
+            return EtatBandeau(f"File en pause : {texte.titre}",
+                               textes_file.nombre_en_attente(len(attente)), lignes,
+                               TON_JOB if texte.ambre else TON_PAUSE, True, tuple(boutons))
+        sous_titre = textes_file.nombre_en_attente(len(attente))
+        if courant is None:
+            # Que des traitements locaux, retenus par une réunion transcrite en direct.
+            return EtatBandeau(sous_titre, "Reprendra après la réunion", lignes)
+        return EtatBandeau(textes_file.titre_en_cours(courant, self.titre_dans_la_file(courant)),
+                           sous_titre, lignes)
+
+    def _attente_de(self, chemin: Path) -> A.AttenteFile | None:
+        rang = self.file.rang(chemin)
+        if rang is None:
+            return None
+        pause = self.file.pause()
+        return A.AttenteFile(rang, pause.erreur.categorie if pause and rang == 1 else None)
+
+    def _vide_attente(self, chemin: Path) -> tuple[str, str] | None:
+        element = self.file.element(chemin)
+        if element is None or self._job_en_cours()[0] == chemin:
+            return None
+        rang = self.file.rang(chemin)
+        if self.file.pause() is not None and rang == 1:
+            return textes_file.texte_attente_en_pause(element)
+        attente, courant = self.file.en_attente(), self.file.en_cours()
+        precedente = attente[rang - 2] if rang > 1 else courant
+        return textes_file.texte_attente(
+            element, self.titre_dans_la_file(precedente) if precedente else None,
+            apres_reunion=self.file.attend_la_reunion(element))
+
+    def _sur_action_file(self, cle: str) -> None:
+        if cle == textes_file.REPRENDRE:
+            self.file.reprendre()
+        elif cle == textes_file.CORRIGER_CLE:
+            from debrief_meet.ui.assistant_mistral import ETAPE_CLE
+            if self._ouvrir_assistant_mistral(etape=ETAPE_CLE):
+                self.file.reprendre()
+        elif cle == textes_file.CONSOLE_MISTRAL:
+            QDesktopServices.openUrl(QUrl(URL_CONSOLE_MISTRAL))
+        elif cle == textes_file.CHOISIR_MODELE:
+            self.section_demandee.emit("Comptes-rendus")
+
+    def _annoncer_ajout(self, chemin: Path, ajout: Ajout) -> None:
+        """Rien à dire si le traitement est parti tout de suite : il se voit."""
+        if ajout is Ajout.DEJA:
+            self._panneau.afficher_toast("Déjà dans la file")
+        elif self.file.rang(chemin) is not None:
+            self._panneau.afficher_toast("Ajoutée à la file")
+
     # ── Échecs de traitement (docs/54 §4.8) ────────────────────────────────────
+
+    def _fin_de(self, md: object) -> Fin | None:
+        """Ce que la file sait de l'étape qui vient de finir sur cette réunion."""
+        fin = self.file.derniere_fin()
+        if fin is None or md is None or fin.identite != identite_reunion(Path(md)):
+            return None
+        return fin
+
+    @Slot(object, object)
+    def _sur_traitement_refuse(self, md: object, erreur: object) -> None:
+        """Échec constaté par la file au moment de lancer (audio disparu, clé retirée)."""
+        fin = self._fin_de(md)
+        if fin is not None:
+            self._modele.definir_echec(Path(md), self._echec_de_fin(fin, erreur))
+
+    @staticmethod
+    def _echec_de_fin(fin: Fin, erreur: ErreurTraitement) -> A.EchecReunion:
+        return A.EchecReunion(_TACHES_ETAPE[fin.etape], erreur, fin.prompt,
+                              puis_cr=Etape.CR in fin.non_faites)
 
     def _echec(self, chemin: Path) -> A.EchecReunion | None:
         echec = self._modele.echec_de(chemin)
         return echec if isinstance(echec, A.EchecReunion) else None
 
-    def _memoriser_echec(self, md: object, tache: str, gestionnaire, message: str,
-                         prompt: str | None = None) -> None:
+    def _memoriser_echec(self, md: object, tache: str, gestionnaire, message: str) -> None:
         """L'échec reste affiché dans le panneau tant qu'il n'est pas résolu — plus de
         dialogue bloquant. La cause classée vient du gestionnaire (posée avant
         l'émission), le signal n'ayant que le message."""
@@ -712,20 +826,29 @@ class ReunionView(QWidget):
         erreur = getattr(gestionnaire, "derniere_erreur", lambda: None)()
         if not isinstance(erreur, ErreurTraitement) or erreur.message != message:
             erreur = depuis_message(message)
-        self._modele.definir_echec(Path(md), A.EchecReunion(tache, erreur, prompt))
+        fin = self._fin_de(md)
+        self._modele.definir_echec(Path(md), self._echec_de_fin(fin, erreur) if fin is not None
+                                   else A.EchecReunion(tache, erreur))
 
     def _reessayer(self, chemin: Path) -> None:
         echec = self._echec(chemin)
         if echec is None:
             return
-        if echec.tache == A.TACHE_CR:
+        # Un CR resté derrière une transcription locale ratée repart avec elle.
+        if echec.tache == A.TACHE_CR or (
+                echec.puis_cr and echec.tache == A.TACHE_TRANSCRIPTION_LOCALE):
             self._generer_cr_mistral(chemin, prompt=echec.prompt)
         elif echec.tache == A.TACHE_TRANSCRIPTION_MISTRAL:
             self._transcrire_mistral(chemin)
+            if echec.puis_cr and self._fait_partie_de_la_file(chemin):
+                self.file.generer_cr([chemin], echec.prompt)
         elif echec.tache == A.TACHE_TRANSCRIPTION_LOCALE:
             self._transcrire(chemin)
         elif echec.tache == A.TACHE_LOCUTEURS:
             self._generer(chemin)
+
+    def _fait_partie_de_la_file(self, chemin: Path) -> bool:
+        return self.file.rang(chemin) is not None or self._job_en_cours()[0] == chemin
 
     def texte_detail_echec(self, chemin: Path) -> str | None:
         """Ce que « Copier le détail » met au presse-papiers, pour le support : version,
@@ -754,6 +877,9 @@ class ReunionView(QWidget):
         if self._ouvrir_assistant_mistral(etape=ETAPE_CLE):
             self._modele.definir_echec(chemin, None)
             self.recharger()
+            pause = self.file.pause()
+            if pause is not None and pause.erreur.categorie is Categorie.CLE:
+                self.file.reprendre()
 
     def _sur_job_demarre(self, md: object) -> None:
         """Un nouveau lancement efface l'échec précédent de la réunion."""
@@ -765,7 +891,8 @@ class ReunionView(QWidget):
         """Succès d'un job : le panneau de la réunion montre déjà le résultat, aucun
         dialogue. Si l'utilisateur regarde une AUTRE réunion, un toast discret dit que
         celle-là est prête (la ligne a aussi changé de pastille)."""
-        if md is None:
+        fin = self._fin_de(md)
+        if md is None or (fin is not None and not fin.finale):
             return
         affiche = self._chemin_panneau()
         if affiche is not None and identite_reunion(affiche) == identite_reunion(Path(md)):
@@ -1028,8 +1155,7 @@ class ReunionView(QWidget):
                 "Activez la rétention audio dans les Préférences avant la réunion.",
                 icone="waveform")
             return
-        if not self._gestionnaire.lancer(chemin):
-            dialogues.avertir(self, titre="Diarization", description="Une génération est déjà en cours.")
+        self._annoncer_ajout(chemin, self.file.identifier_locuteurs(chemin))
 
     def _transcrire(self, chemin: Path) -> None:
         if self._gestionnaire is None or not self._gestionnaire.disponible():
@@ -1038,35 +1164,25 @@ class ReunionView(QWidget):
             dialogues.avertir(self, titre="Transcription",
                               description=f"Aucun audio retenu pour « {chemin.name} ».", icone="waveform")
             return
-        if not self._gestionnaire.lancer_transcription(chemin):
-            dialogues.avertir(self, titre="Transcription", description="Une tâche est déjà en cours.")
+        self._annoncer_ajout(chemin, *self.file.transcrire([chemin]))
 
     def _cabler_gestionnaire(self) -> None:
         if self._gestionnaire is None:
             return
-        self._gestionnaire.demarre.connect(self._sur_diar_demarre)
+        self._gestionnaire.demarre.connect(self._sur_job_demarre)
         self._gestionnaire.termine.connect(self._sur_diar_termine)
         self._gestionnaire.echoue.connect(self._sur_diar_echoue)
 
-    def _sur_diar_demarre(self, md: object) -> None:
-        self._lance_diar = self._gestionnaire.type_job_en_cours()
-        self._sur_job_demarre(md)
-
-    def _sur_diar_change(self, *_args) -> None:
-        self.recharger()
-
     def _sur_diar_termine(self, md: object, _sortie: object = None) -> None:
-        tache = self._lance_diar
+        fin = self._fin_de(md)
         if md is not None:
             self._modele.definir_echec(Path(md), None)
         self.recharger()
-        self._signaler_fin(md, "Locuteurs identifiés" if tache == "diarization"
-                           else "Transcription terminée")
+        self._signaler_fin(md, "Locuteurs identifiés" if fin is not None
+                           and fin.etape is Etape.LOCUTEURS else "Transcription terminée")
 
     def _sur_diar_echoue(self, md: object, message: str) -> None:
-        tache = (A.TACHE_TRANSCRIPTION_LOCALE if self._lance_diar == "transcription"
-                 else A.TACHE_LOCUTEURS)
-        self._memoriser_echec(md, tache, self._gestionnaire, message)
+        self._memoriser_echec(md, A.TACHE_LOCUTEURS, self._gestionnaire, message)
         self.recharger()
 
     # ── CR Mistral (déléguée au gestionnaire persistant, docs/42) ───────────────
@@ -1132,9 +1248,7 @@ class ReunionView(QWidget):
         chemin = chemin_cible
         if not self._consentement_mistral(chemin, cr=True):
             return
-        self._prompt_cr_lance = prompt
-        if not self._gestionnaire_cr_mistral.lancer(chemin, prompt=prompt):
-            dialogues.avertir(self, titre="CR Mistral", description="Une tâche est déjà en cours.")
+        self._annoncer_ajout(chemin, *self.file.generer_cr([chemin], prompt))
 
     def _titre_prompt(self, prompt: str | None) -> str:
         """Titre du prompt qui va rédiger : le ponctuel s'il est connu, sinon l'actif."""
@@ -1159,7 +1273,8 @@ class ReunionView(QWidget):
         note = "Cette question n’est posée qu’une fois."
         if not cr and est_importee(chemin) and transcription_en_attente(chemin):
             note += " Annuler garde la réunion en « Audio seul »."
-        if cr and not transcription_en_attente(chemin):
+        # En mode local, une réunion sans texte passe d'abord par Whisper : seul le texte part.
+        if cr and not self.file.cr_envoie_l_audio(chemin):
             description = ("La transcription part vers l’API Mistral, hébergée en Europe, "
                            "pour la rédaction du compte-rendu. Rien n’est envoyé sans "
                            "votre accord.")
@@ -1217,7 +1332,8 @@ class ReunionView(QWidget):
             resultat = demander_import(
                 self, self._dossier(), source=source if isinstance(source, Path) else None,
                 local=self._transcrit_sur_place(), mistral_pret=self._mistral_pret,
-                configurer_mistral=self._ouvrir_assistant_mistral)
+                configurer_mistral=self._ouvrir_assistant_mistral,
+                prochain_rang=self.file.prochain_rang())
         finally:
             self._import_en_cours = False
         if resultat is None:
@@ -1242,16 +1358,9 @@ class ReunionView(QWidget):
                 and self._gestionnaire_cr_mistral.disponible())
 
     def _transcrire_apres_import(self, chemin: Path) -> None:
-        """« Transcrire dès l'import » — SEUL point à changer quand la file de
-        traitements existera (#17) : le « un traitement tourne déjà » deviendra une mise
-        en file, avec le rang annoncé dans la feuille."""
-        if self._job_en_cours()[0] is not None:
-            dialogues.avertir(
-                self, titre="Réunion importée, pas encore transcrite",
-                description="Un autre traitement est en cours. La réunion reste en « Audio "
-                "seul » : cliquez sur « Transcrire » quand il sera terminé.",
-                icone="clock-counter-clockwise", label_fermer="OK")
-        elif self._transcrit_sur_place():
+        """« Transcrire dès l'import » : en file comme les autres ; la feuille a annoncé
+        le rang."""
+        if self._transcrit_sur_place():
             self._transcrire(chemin)
         else:
             self._transcrire_mistral(chemin)
@@ -1326,9 +1435,7 @@ class ReunionView(QWidget):
                 return
         finally:
             self._proposition_en_cours = False
-        if not self._gestionnaire_cr_mistral.lancer_transcription(chemin):
-            dialogues.avertir(self, titre="Transcription Mistral",
-                              description="Une tâche est déjà en cours.")
+        self._annoncer_ajout(chemin, *self.file.transcrire([chemin], mistral=True))
 
     def _cabler_gestionnaire_cr_mistral(self) -> None:
         if self._gestionnaire_cr_mistral is None:
@@ -1356,8 +1463,6 @@ class ReunionView(QWidget):
                               self._gestionnaire_cr_mistral, message)
         self.recharger()
 
-    def _sur_cr_mistral_change(self, *_args) -> None:
-        self.recharger()
 
     def _sur_cr_mistral_termine(self, md: object, _sortie: Path) -> None:
         if md is not None:
@@ -1366,8 +1471,7 @@ class ReunionView(QWidget):
         self._signaler_fin(md, "CR prêt")
 
     def _sur_cr_mistral_echoue(self, md: object, message: str) -> None:
-        self._memoriser_echec(md, A.TACHE_CR, self._gestionnaire_cr_mistral, message,
-                              prompt=self._prompt_cr_lance)
+        self._memoriser_echec(md, A.TACHE_CR, self._gestionnaire_cr_mistral, message)
         self.recharger()
 
     # ── Suppressions ────────────────────────────────────────────────────────────
@@ -1422,6 +1526,8 @@ class ReunionView(QWidget):
             shutil.rmtree(dossier)
         except OSError:
             logger.warning("Suppression du dossier réunion impossible : %s", dossier, exc_info=True)
+            return
+        self.file.retirer(chemin)
 
     # ── Rafraîchissement live ────────────────────────────────────────────────────
 

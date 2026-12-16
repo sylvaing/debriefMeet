@@ -156,7 +156,13 @@ class GestionnaireFile(QObject):
 
     def _cr_transcrit(self) -> bool:
         """Le pipeline du CR peut-il transcrire lui-même, donc envoyer l'audio ?"""
-        return not mode_transcription.avec_transcription_locale() or self._source_voxtral()
+        # Sans moteur local, la vue propose déjà « Transcrire » chez Mistral.
+        return (not mode_transcription.avec_transcription_locale() or self._source_voxtral()
+                or self._local is None or not self._local.disponible())
+
+    def cr_envoie_l_audio(self, md: Path) -> bool:
+        """Ce CR, demandé maintenant, ferait-il partir l'audio chez Mistral ?"""
+        return self._plan_cr(md, None)[2]
 
     def _source_voxtral(self) -> bool:
         return self._config.get("mistral_source_transcription") == "voxtral"
@@ -242,9 +248,9 @@ class GestionnaireFile(QObject):
         bilan = self._file.clore()
         if bilan is not None:
             self._journaliser_bilan(bilan)
-        self.change.emit()
-        if bilan is not None:
+            # Avant `change` : l'icône passe de l'orange au vert sans repasser au repos.
             self.terminee.emit(bilan)
+        self.change.emit()
         erreur, self._pause_a_dire = self._pause_a_dire, None
         if erreur is not None and self._file.pause is not None:
             self.en_pause.emit(erreur)
@@ -255,7 +261,7 @@ class GestionnaireFile(QObject):
         duré des heures."""
         etape = element.etape
         sans_texte = transcription_en_attente(element.md)
-        if etape is Etape.CR and sans_texte and not self._cr_transcrit():
+        if etape is Etape.CR and sans_texte and not element.cr_transcrit:
             # Ajoutée pendant que sa transcription tournait, qui a échoué depuis. Le
             # pipeline enverrait l'audio : on repasse par Whisper, une fois.
             if TRANSCRIPTIONS & set(element.faites) or self._local is None:

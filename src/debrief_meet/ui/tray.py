@@ -31,7 +31,6 @@ from debrief_meet.ui.etat_icone import PASTILLES, icone_wavemark_pour_etat
 from debrief_meet.ui.fenetre_principale import FenetrePrincipale
 from debrief_meet.ui.gestionnaire_diarization import GestionnaireDiarization
 from debrief_meet.ui.icones import icone_phosphor, icone_svg_teintee
-from debrief_meet.ui.sortie import confirmer_sortie
 from debrief_meet.ui.theme import C
 
 logger = logging.getLogger(__name__)
@@ -537,10 +536,10 @@ class IconeTray(QSystemTrayIcon):
         self._afficher_fenetre_principale()
 
     def quitter(self) -> None:
-        """« Quitter » du menu. Pendant un enregistrement, on demande d'abord (docs/54
-        §4.9) — garde partagée avec « Redémarrer maintenant » des Préférences
+        """« Quitter » du menu. Pendant un enregistrement ou si des traitements
+        attendent, on demande d'abord — garde partagée avec « Redémarrer maintenant »
         (`ui/sortie.py`)."""
-        if confirmer_sortie(self._machine, self._fenetre_principale):
+        if self._fenetre_principale.confirmer_sortie():
             QApplication.quit()
 
     def _afficher_fenetre_principale(self) -> None:

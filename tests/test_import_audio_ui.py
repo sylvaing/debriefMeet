@@ -137,16 +137,17 @@ def test_case_decochee_aucun_traitement_et_choix_non_memorise(qtbot, vue, mode_d
     assert cochee == [True]
 
 
-def test_un_traitement_tourne_deja_reunion_importee_et_message(
+def test_un_traitement_tourne_deja_la_reunion_importee_rejoint_la_file(
         qtbot, vue, dossier, dialogues, mode_distant):  # noqa: F811
     autre = reunion_importee(dossier, titre="Autre")
     m = FauxGestionnaireCRMistral(job=autre)
     v = vue(mistral=m)
-    _importer(qtbot, v)
+    notes = []
+    _importer(qtbot, v, lambda f: notes.append(f.note_transcrire.text()))
+    assert notes == [f"{ui.NOTE_MISTRAL} Passera en 1ʳᵉ position dans la file."]
     assert len(lister_reunions(dossier)) == 2
-    assert m.transcriptions == []
-    assert [t for t, _d in dialogues] == ["Réunion importée, pas encore transcrite"]
-    assert "Audio seul" in dialogues[0][1]
+    assert m.transcriptions == [] and dialogues == []
+    assert v.file.rang(v.reunion_affichee()) == 1
 
 
 def test_premier_envoi_refuse_garde_la_reunion(qtbot, vue, config_tmp, dialogues, mode_distant):
