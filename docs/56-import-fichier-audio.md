@@ -2,6 +2,9 @@
 
 > Spécifié le 2026-12-16, **non implémenté**. S'appuie sur l'écran liste + panneau de
 > docs/54 et sur la file de docs/57 : à démarrer **après** elles.
+> Maquette : <https://claude.ai/artifact/WZJP3YaasT4XyH1fMSnf2n>, section « Importer un
+> fichier audio » en bas du canevas (planches au §11, **validées par Sylvain le 2026-12-16**). Elle fait
+> foi pour l'aspect, ce document pour le comportement.
 
 ## 1. But
 
@@ -44,12 +47,12 @@ n'est importé. Importer reste possible pendant un enregistrement.
 | Fichier | nom et durée, non modifiables |
 | Titre | nom du fichier sans extension, `_` remplacés par des espaces ; vide = titre par défaut |
 | Date et heure de début | §4.1, avec la mention « d'après le fichier, à vérifier » |
-| ☑ Transcrire dès l'import | note : « envoi à Mistral » en distant, « sur cet ordinateur » en local |
+| ☑ Transcrire dès l'import | note : « L'audio est envoyé à Mistral. » en distant, « Sur cet ordinateur, rien n'est envoyé. » en local |
 
 - Distant sans clé Mistral : case décochée et inactive, note « Aucune clé Mistral
-  configurée ». L'import reste possible.
+  configurée. L'import reste possible. » et lien « Configurer Mistral ».
 - La case n'est pas mémorisée : elle revient cochée à chaque import.
-- Une date future est refusée.
+- Une date future est refusée : message sous le champ, « Importer » inactif.
 
 **Importer** lance la conversion **dans la feuille** : barre de progression, bouton
 « Annuler » actif. Une feuille bloquante suffit, la conversion étant courte : **1 h
@@ -166,7 +169,8 @@ est pire que pas d'étiquette.
 
 Nouveau paragraphe à un **début de segment**, si une pause d'au moins 2 s le précède ou
 si le paragraphe dépasse environ 60 s. Au-delà d'une heure, `[1:02:15]`. Sans segments
-horodatés : le texte brut, sans horodatage. Une fonction pure et commune aux deux
+horodatés : le texte brut, sans horodatage. L'aperçu du panneau place les horodatages
+dans une colonne à gauche ; le fichier garde la forme ci-dessus. Une fonction pure et commune aux deux
 modes (`core/fichiers.py`), qui ne passe **pas** par `_entrelaces`.
 
 Les mentions « ⚠️ Microphone non disponible » et « ⚠️ Audio système non disponible »
@@ -192,12 +196,15 @@ pour les prompts personnalisés et ponctuels, sans migration de config.
   piste audio retenue ».
 - **Bandeau « Aucun son exploitable »** : le texte actuel (« Les deux pistes sont
   silencieuses. Vérifiez le micro… ») et le bouton « Vérifier le micro » sont faux
-  ici. Variante : « Le fichier importé ne contient pas de son exploitable », avec le
+  ici. Variante : « Aucun son exploitable dans ce fichier », avec le
   seul bouton « Supprimer la réunion ».
-- **Lancement automatique** : par les chemins existants de `ReunionView`
-  (`_transcrire` / `_transcrire_mistral`), donc avec le consentement Mistral au premier
-  envoi. Si un job tourne déjà, la transcription rejoint la file de docs/57, à
-  implémenter avant l'import.
+- **Pastille « Audio importé »** sous le titre, avant l'association : elle explique
+  pourquoi les propos n'ont pas de nom. Aucun marquage dans la liste.
+- **Lancement automatique** : la transcription est **ajoutée à la file** (docs/57), comme
+  par un clic sur « Transcrire ». File vide : départ immédiat. Sinon, la feuille annonce le
+  rang avant l'import (« Passera en 4ᵉ position dans la file »).
+- **Consentement Mistral** au premier envoi, posé après la préparation, avant l'entrée dans
+  la file. Le refuser garde la réunion en « Audio seul » : l'import, lui, est fait.
 
 ## 6. Conversion
 
@@ -305,3 +312,16 @@ Chacun est livrable et vert seul, dans cet ordre :
 - **Locuteurs** : si le besoin revient, un import est le cas favorable de la piste
   Voxtral (docs/47). À l'inverse, vu son usage, la fonction actuelle est candidate au
   retrait. Décision séparée, rien n'est touché ici.
+
+## 11. Planches
+
+| Planche | Montre |
+|---|---|
+| La feuille | bouton « Importer », champs, case. **Interactive** jusqu'à la transcription |
+| Glisser-déposer un fichier | retour visuel pendant le survol |
+| Préparation de l'audio | progression et « Annuler » |
+| La réunion arrive dans la liste | sélection, pastille « Audio importé », bandeau de file |
+| Transcription sans noms | paragraphes horodatés |
+| Cas particuliers | mode local, file non vide, sans clé, fichier illisible, vidéo sans son, plusieurs fichiers, date future, consentement, import silencieux |
+
+La planche « Aucune réunion » gagne le bouton et le lien d'import.
