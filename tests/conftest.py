@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,26 @@ from tests.fakes.adapters import (
     RaccourcisFake,
     SystemeFake,
 )
+
+
+def pytest_sessionfinish(session):
+    """Vide le presse-papiers offscreen tant que l'interpréteur est vivant.
+
+    Le plugin Qt « offscreen » garde le contenu du presse-papiers dans une variable
+    statique de QtGui, détruite par `exit()` APRÈS la finalisation de Python. Si ce
+    contenu est un `QMimeData` créé côté Python (`copier_fichier`, `copier_riche`),
+    son destructeur touche un objet Python disparu : SIGSEGV après le rapport, donc
+    code 139 malgré des tests tous verts. Un texte posé par `setText` est un objet
+    purement C++, sans danger — seul compte le DERNIER contenu posé.
+
+    Limité à « offscreen » : sur une vraie plateforme, ce serait vider le
+    presse-papiers de l'utilisateur.
+    """
+    qtgui = sys.modules.get("PySide6.QtGui")  # pas d'import de Qt si aucun test n'en use
+    if qtgui is None or qtgui.QGuiApplication.instance() is None:
+        return
+    if qtgui.QGuiApplication.platformName() == "offscreen":
+        qtgui.QGuiApplication.clipboard().clear()
 
 
 def _forcer_mode(monkeypatch, valeur: str) -> None:

@@ -35,6 +35,9 @@ $(VENV)/bin/activate:
 
 # ── Tests ─────────────────────────────────────────────────────────────────────
 
+# Affichage simulé : sinon les tests de copie écrasent le vrai presse-papiers.
+test test-all: export QT_QPA_PLATFORM := offscreen
+
 test:
 	$(PYTEST) -m "not integration"
 
