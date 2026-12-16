@@ -248,7 +248,7 @@ class ReunionView(QWidget):
         self._proxy = self._volet.proxy
         self._liste = self._volet.vue
         self._bandeau_file = self._volet.bandeau_file
-        self._bandeau_file.action.connect(self._sur_action_file)
+        self._bandeau_file.action.connect(self.agir_sur_la_file)
         self._bandeau_file.retrait_demande.connect(self.file.retirer)
         self._bandeau_file.vidage_demande.connect(self.file.vider)
         # Sans BlueMind, toutes les réunions sont « non associées » : la puce ne
@@ -764,7 +764,7 @@ class ReunionView(QWidget):
         if pause is not None:
             texte = textes_file.PAUSES[pause.erreur.categorie]
             boutons = ([texte.geste] if texte.geste else []) + [("Reprendre", textes_file.REPRENDRE)]
-            return EtatBandeau(f"File en pause : {texte.titre}",
+            return EtatBandeau(textes_file.titre_pause(pause.erreur.categorie),
                                textes_file.nombre_en_attente(len(attente)), lignes,
                                TON_JOB if texte.ambre else TON_PAUSE, True, tuple(boutons))
         sous_titre = textes_file.nombre_en_attente(len(attente))
@@ -794,7 +794,7 @@ class ReunionView(QWidget):
             element, self.titre_dans_la_file(precedente) if precedente else None,
             apres_reunion=self.file.attend_la_reunion(element))
 
-    def _sur_action_file(self, cle: str) -> None:
+    def agir_sur_la_file(self, cle: str) -> None:
         if cle == textes_file.REPRENDRE:
             self.file.reprendre()
         elif cle == textes_file.CORRIGER_CLE:

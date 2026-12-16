@@ -406,7 +406,9 @@ def test_macos_categories_declarees_et_autorisation_demandee(macos):
     natif, pont = macos
     assert set(pont.categories) == {
         "debriefmeet.demarrer.ignorer", "debriefmeet.copier_cr.ouvrir",
-        "debriefmeet.generer_cr", "debriefmeet.installer.plus_tard"}
+        "debriefmeet.generer_cr", "debriefmeet.installer.plus_tard",
+        "debriefmeet.voir_echec", "debriefmeet.corriger_cle", "debriefmeet.console_mistral",
+        "debriefmeet.choisir_modele", "debriefmeet.reprendre"}
     assert pont.rappel_autorisation is not None
 
 

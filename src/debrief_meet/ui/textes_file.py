@@ -68,6 +68,31 @@ def titre_en_cours(element: Element, titre: str) -> str:
     return f"{nom_etape(element.etape)} · {titre}"
 
 
+def titre_pause(categorie: Categorie) -> str:
+    return f"File en pause : {PAUSES[categorie].titre}"
+
+
+def ligne_menu(etat: str, en_attente: int) -> str:
+    """« Compte-rendu · Comité produit — 3 réunions en attente », en tête du menu de
+    l'icône."""
+    return f"{etat} — {nombre_en_attente(en_attente)}" if en_attente else etat
+
+
+def texte_bilan(total: int, echecs: list[str]) -> str:
+    """Corps de « File terminée ». `total` compte les échecs."""
+    texte = f"{total} réunion{'s' if total > 1 else ''} traitée{'s' if total > 1 else ''}"
+    if echecs:
+        texte += f", {len(echecs)} en échec : {', '.join(echecs[:3])}"
+        if len(echecs) > 3:
+            texte += "…"
+    return f"{texte}."
+
+
+def texte_notification_pause(categorie: Categorie, en_attente: int) -> str:
+    attend = "1 réunion attend" if en_attente == 1 else f"{en_attente} réunions attendent"
+    return f"{PAUSES[categorie].cause}. {attend}, rien n'est perdu."
+
+
 def note_avant_ajout(rang: int) -> str:
     return f"Passera en {ordinal(rang)} position dans la file"
 

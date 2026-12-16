@@ -236,6 +236,10 @@ class FenetrePrincipale(QMainWindow):
         self.afficher_preferences()
         self._preferences_view.afficher_section(titre)
 
+    def agir_sur_la_file(self, cle: str) -> None:
+        """Sortie de pause choisie depuis une notification (clé de `textes_file`)."""
+        self._reunion_view.agir_sur_la_file(cle)
+
     def confirmer_sortie(self) -> bool:
         """Garde de toute sortie demandée depuis l'interface (`ui/sortie.py`)."""
         return confirmer_sortie(self._machine, self, self.file,
