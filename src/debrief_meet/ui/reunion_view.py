@@ -87,6 +87,8 @@ from debrief_meet.ui.panneau_reunion import (
     PanneauReunion,
 )
 from debrief_meet.ui.panneau_enregistrement import DetailEnregistrement, PanneauEnregistrement
+from debrief_meet.ui.lot_selection import Candidat, Lot, composer
+from debrief_meet.ui.menu_panneau import LigneMenu, construire_menu
 from debrief_meet.ui.panneau_selection import ElementSelection, PanneauSelection
 from debrief_meet.ui.etats_vides import PanneauPremiereReunion
 from debrief_meet.ui.raccourci_lisible import icone_systeme, raccourci_reunion
@@ -271,6 +273,10 @@ class ReunionView(QWidget):
         # (→ `_cibles(None)` = sélection), confirmation portant le décompte.
         self._panneau_selection.supprimer.connect(lambda: self._tout_supprimer(None))
         self._panneau_selection.deselectionner.connect(self._liste.clearSelection)
+        self._panneau_selection.generer.connect(lambda: self._generer_lot())
+        self._panneau_selection.choisir_modele.connect(self._choisir_modele_lot)
+        self._panneau_selection.transcrire.connect(self._transcrire_lot)
+        self._panneau_selection.refaire_change.connect(self._rafraichir_lot)
         self._pile_detail.addWidget(self._panneau_selection)
         self._panneau_enr = PanneauEnregistrement(self)
         self._panneau_enr.arret_demande.connect(self._arreter_enregistrement)
@@ -526,6 +532,9 @@ class ReunionView(QWidget):
             self._pile_detail.setCurrentIndex(_PAGE_PREMIERE)
             return
         chemins = self._chemins_selectionnes()
+        if len(chemins) < 2:
+            # Jamais mémorisé : chaque sélection repart sans rien refaire.
+            self._panneau_selection.refaire.setChecked(False)
         if not chemins and self._en_cours_selectionnee():
             self._panneau_enr.afficher(self._detail_enregistrement())
             self._panneau_enr.definir_secondes(self._secondes_enr)
@@ -537,6 +546,7 @@ class ReunionView(QWidget):
         if len(chemins) > 1:
             self._panneau_selection.afficher(
                 [self._element_selection(c) for c in chemins])
+            self._rafraichir_lot()
             self._pile_detail.setCurrentIndex(_PAGE_SELECTION)
             return
         ligne = self._ligne(chemins[0])
@@ -559,7 +569,8 @@ class ReunionView(QWidget):
         if ligne is None:
             return ElementSelection(chemin.parent.name, "—", "")
         return ElementSelection(ligne.titre_affiche, ligne.date_texte,
-                                badge_pour_etat(self._modele.etat_affiche(ligne)).label,
+                                badge_pour_etat(self._modele.etat_affiche(ligne),
+                                                ligne.rang_file).label,
                                 ligne.duree_s)
 
     def _prompts_exploitables(self) -> list[tuple[str, str]]:
@@ -1268,8 +1279,6 @@ class ReunionView(QWidget):
         (clé existante, partagée par le CR et la transcription : ce qui part va vers
         les mêmes serveurs). Le texte dit CE qui part : la transcription si le CR
         peut s'appuyer dessus, sinon l'audio, avec son nombre de pistes et sa durée."""
-        if self._config.get("mistral_confidentialite_acceptee"):
-            return True
         note = "Cette question n’est posée qu’une fois."
         if not cr and est_importee(chemin) and transcription_en_attente(chemin):
             note += " Annuler garde la réunion en « Audio seul »."
@@ -1286,11 +1295,15 @@ class ReunionView(QWidget):
             but = "la transcription puis le compte-rendu" if cr else "la transcription"
             description = (f"L’audio ({quoi}) part vers l’API Mistral, hébergée en Europe, "
                            f"pour {but}. Rien n’est envoyé sans votre accord.")
+        return self._demander_consentement(
+            "Envoyer cette réunion à Mistral ?", description, note)
+
+    def _demander_consentement(self, titre: str, description: str, note: str) -> bool:
+        if self._config.get("mistral_confidentialite_acceptee"):
+            return True
         if not dialogues.confirmer(
-                self, titre="Envoyer cette réunion à Mistral ?", description=description,
-                label_action="Envoyer", icone="file-arrow-up",
-                intention=dialogues.Intention.ACCENT,
-                note=note):
+                self, titre=titre, description=description, label_action="Envoyer",
+                icone="file-arrow-up", intention=dialogues.Intention.ACCENT, note=note):
             return False
         self._config.set("mistral_confidentialite_acceptee", True)
         self._config.sauvegarder()
@@ -1365,15 +1378,121 @@ class ReunionView(QWidget):
         else:
             self._transcrire_mistral(chemin)
 
+    # ── Sélection multiple (ticket #18) ─────────────────────────────────────────
+
+    def _lot(self) -> Lot:
+        mistral = self._mistral_pret()
+        return composer(
+            [self._candidat(c) for c in self._chemins_selectionnes()],
+            refaire=self._panneau_selection.refaire.isChecked(), peut_rediger=mistral,
+            peut_transcrire=mistral or self._transcrit_sur_place(),
+            agenda=self._bluemind_configure())
+
+    def _candidat(self, chemin: Path) -> Candidat:
+        ligne = self._ligne(chemin)
+        return Candidat(
+            chemin, self._titre_de(chemin), ligne.duree_s if ligne else None,
+            audio=bool(pistes_audio_existantes(chemin)),
+            texte=not transcription_en_attente(chemin),
+            cr=chemin_cr_mistral(chemin).exists(),
+            occupee=self._fait_partie_de_la_file(chemin),
+            associee=bluemind_association.existe(chemin))
+
+    def _rafraichir_lot(self) -> None:
+        self._panneau_selection.afficher_lot(
+            self._lot(), choix_modele=len(self._prompts_exploitables()) > 1,
+            actif=self._mistral_pret() or self._transcrit_sur_place())
+
+    def _choisir_modele_lot(self) -> None:
+        menu = self.menu_modeles_lot()
+        fleche = self._panneau_selection.bouton_generer.fleche
+        menu.exec(fleche.mapToGlobal(fleche.rect().bottomLeft()))
+
+    def menu_modeles_lot(self):
+        actif = self._config.get("prompt_actif") or 0
+        return construire_menu([
+            LigneMenu(titre, lambda c=contenu: self._generer_lot(c),
+                      note="par défaut" if i == actif else "")
+            for i, (titre, contenu) in enumerate(self._prompts_exploitables())], self)
+
+    def _generer_lot(self, prompt: str | None = None) -> None:
+        cibles = self._lot().cr
+        remplaces = [c for c in cibles if c.cr]
+        n, reste = len(remplaces), len(cibles) - len(remplaces)
+        titres = " et ".join(f"« {c.titre} »" for c in remplaces) if n < 3 else (
+            _liste_titres([f"« {c.titre} »" for c in remplaces]))
+        description = (
+            (f"Le CR de {titres} sera remplacé par une nouvelle version rédigée" if n == 1 else
+             f"Les CR de {titres} seront remplacés par de nouvelles versions rédigées")
+            + f" avec le modèle « {self._titre_prompt(prompt)} ».")
+        if reste:
+            description += (" L’autre réunion n’en a pas encore." if reste == 1 else
+                            f" Les {reste} autres réunions n’en ont pas encore.")
+        self._ajouter_lot(
+            cibles, lambda mds: self.file.generer_cr(mds, prompt), cr=True,
+            question=dict(titre=f"Remplacer {n} compte{'s' if n > 1 else ''}-"
+                          f"rendu{'s' if n > 1 else ''} ?", description=description,
+                          label_action="Remplacer et générer", icone="notebook") if n else None)
+
+    def _transcrire_lot(self, mistral: bool | None = None) -> None:
+        """`mistral` None : même moteur que le bouton « Transcrire » d'une réunion."""
+        if mistral is None:
+            mistral = not self._transcrit_sur_place()
+        cibles = self._lot().transcription
+        n = sum(c.texte for c in cibles)
+        question = dict(
+            titre="Remplacer 1 transcription ?" if n == 1 else f"Remplacer {n} transcriptions ?",
+            description=("La transcription actuelle sera remplacée" if n == 1 else
+                         "Les transcriptions actuelles seront remplacées")
+            + ", et les noms des locuteurs devront être refaits. Les comptes-rendus existants "
+            "ne sont pas modifiés.",
+            label_action="Remplacer et transcrire", icone="file-text") if n else None
+        self._ajouter_lot(cibles, lambda mds: self.file.transcrire(mds, mistral=mistral),
+                          cr=False, question=question, envoi=mistral)
+
+    def _ajouter_lot(self, cibles, ajouter, *, cr: bool, question: dict | None,
+                     envoi: bool = True) -> None:
+        """Au plus deux questions, groupées : ce qui est remplacé, ce qui part."""
+        if not cibles or self._proposition_en_cours:
+            return
+        self._proposition_en_cours = True
+        try:
+            if question is not None and not dialogues.confirmer(
+                    self, intention=dialogues.Intention.ACCENT, **question):
+                return
+            if envoi and not self._consentement_lot(cibles, cr=cr):
+                return
+        finally:
+            self._proposition_en_cours = False
+        ajouter([c.md for c in cibles])
+        self._liste.clearSelection()
+        self._bandeau_file.deplier(True)
+
+    def _consentement_lot(self, cibles, *, cr: bool) -> bool:
+        if len(cibles) == 1:
+            return self._consentement_mistral(cibles[0].md, cr=cr)
+        audios = [c for c in cibles if not cr or self.file.cr_envoie_l_audio(c.md)]
+        n, m = len(audios), len(cibles) - len(audios)
+        duree = formater_duree(sum(c.duree_s or 0 for c in audios))
+        audio = f"L’audio de {n} réunion{'s' if n > 1 else ''} ({duree})"
+        if not n:
+            quoi = f"La transcription des {m} réunions part"
+        elif not m:
+            quoi = f"{audio} part"
+        else:
+            quoi = (f"{audio} et la transcription "
+                    + ("de l’autre" if m == 1 else f"des {m} autres") + " partent")
+        but = "rédiger les comptes-rendus" if cr else "les transcrire"
+        return self._demander_consentement(
+            f"Envoyer {len(cibles)} réunions à Mistral ?",
+            f"{quoi} vers l’API Mistral, hébergée en Europe, pour {but}. Rien n’est envoyé "
+            "sans votre accord.", "Cette question n’est posée qu’une fois.")
+
     # ── Transcription distante seule (Voxtral, sans CR) ─────────────────────────
 
     def _transcrire_mistral_selection(self) -> None:
-        """Cible du raccourci. Exige **une seule** réunion sélectionnée.
-
-        Contrairement à « Supprimer », qui agit en masse, la transcription distante
-        refuse une sélection multiple : un seul job Mistral tourne à la fois, il n'y a
-        pas de file, et deviner laquelle des lignes part en traitement serait pire que
-        de ne rien faire."""
+        """Cible du raccourci : la réunion sélectionnée, ou toutes celles de la sélection
+        qui ont besoin d'être transcrites. Toujours par Mistral, comme pour une seule."""
         cibles = self._chemins_selectionnes()
         if not cibles:
             dialogues.avertir(
@@ -1381,11 +1500,15 @@ class ReunionView(QWidget):
                 description="Sélectionnez la réunion à transcrire.", icone="file-text")
             return
         if len(cibles) > 1:
-            dialogues.avertir(
-                self, titre="Transcription Mistral",
-                description=f"{len(cibles)} réunions sont sélectionnées. "
-                "Cette action ne traite qu'une réunion à la fois — "
-                "n'en gardez qu'une sélectionnée.", icone="file-text")
+            if not self._mistral_pret():
+                self._ouvrir_assistant_mistral()
+            elif not self._lot().transcription:
+                dialogues.avertir(
+                    self, titre="Transcription Mistral",
+                    description="Aucune de ces réunions n’est à transcrire. Cochez « Refaire "
+                    "aussi ce qui existe déjà » pour les retranscrire.", icone="file-text")
+            else:
+                self._transcrire_lot(mistral=True)
             return
         self._transcrire_mistral(cibles[0])
 

@@ -1005,23 +1005,16 @@ def test_raccourci_sans_selection_avertit_et_ne_lance_rien(qapp, machine, tmp_pa
     assert any("sélectionnez" in d.lower() for d in avertis)
 
 
-def test_raccourci_refuse_explicitement_plusieurs_reunions(qapp, machine, tmp_path, monkeypatch):
-    """Refus explicite (choix produit) : un seul job Mistral tourne à la fois et il
-    n'y a pas de file — deviner laquelle des lignes part serait pire que ne rien faire."""
+def test_raccourci_sur_plusieurs_reunions_les_met_toutes_en_file(qapp, machine, tmp_path):
     _reunion_en_attente(tmp_path, nom="2026-03-03_09-00-00")
     _reunion_en_attente(tmp_path, nom="2026-03-04_09-00-00")
     vue, g, _ = _vue_transcription(tmp_path, machine)
-    assert vue._modele.rowCount() >= 2
     _selectionner(vue, 0, 1)
-    assert len(vue._chemins_selectionnes()) == 2
-    avertis = []
-    monkeypatch.setattr(rv_module.dialogues, "avertir",
-                        lambda *_a, **k: avertis.append(k.get("description", "")))
 
     _raccourci_transcrire(vue).activated.emit()
 
-    assert g.transcriptions == []
-    assert any("une réunion à la fois" in d.lower() for d in avertis)
+    assert [c.parent.name for c in g.transcriptions] == ["2026-03-03_09-00-00"]
+    assert [e.md.parent.name for e in vue.file.en_attente()] == ["2026-03-04_09-00-00"]
 
 
 def test_transcription_distante_sans_audio_avertit(qapp, machine, tmp_path, monkeypatch):

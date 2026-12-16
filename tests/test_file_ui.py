@@ -355,3 +355,112 @@ def test_quitter_avec_une_file_en_pause_demande_aussi(vue, banc, tmp_path, quest
     assert not banc.file.avance()                    # n'empêche pas une mise à jour…
     confirmer_sortie(MachineEtats(), _Fenetre(), banc.file, vue.titre_dans_la_file)
     assert "en pause et 2 réunions attendent" in questions[0]["description"]   # … mais prévient
+
+
+# ── Sélection multiple (#18) ────────────────────────────────────────────────────
+
+def _selectionner(vue, *mds):
+    from PySide6.QtCore import QItemSelectionModel as Q
+    vue._liste.clearSelection()
+    for md in mds:
+        i = vue._proxy.mapFromSource(vue._modele.index(vue._modele.ligne_pour_chemin(md), 0))
+        vue._liste.selectionModel().select(i, Q.SelectionFlag.Select | Q.SelectionFlag.Rows)
+
+
+@pytest.fixture
+def melange(vue, tmp_path):
+    """Deux réunions en audio seul, une transcrite, une avec son CR."""
+    a, b = _reunions(tmp_path, 2)
+    c = _reunion_avec_audio(tmp_path, nom="2026-01-03_10-00-00")
+    d = _reunion_avec_audio(tmp_path, nom="2026-01-04_10-00-00")
+    chemin_cr_mistral(d).write_text("# CR", encoding="utf-8")
+    vue.recharger()
+    return a, b, c, d
+
+
+def _ajoutees(banc):  # noqa: F811
+    courant = banc.file.en_cours()
+    return [e.identite for e in ([courant] if courant else []) + banc.file.en_attente()]
+
+
+def test_generer_n_cr_ajoute_exactement_ce_que_dit_le_bouton(vue, banc, melange,  # noqa: F811
+                                                             questions, mode_distant):
+    a, b, c, d = melange
+    banc.barriere.clear()
+    _selectionner(vue, d, c, b, a)                   # du plus récent au plus ancien
+    p = vue._panneau_selection
+    assert p.bouton_generer.bouton.text() == "Générer 3 CR"
+    assert p.bouton_transcrire.bouton.text() == "Transcrire 2 réunions"
+    p.bouton_generer.bouton.click()
+    assert _ajoutees(banc) == [identite_reunion(m) for m in (a, b, c)]
+    assert questions == []
+    assert vue._chemins_selectionnes() == [] and vue._bandeau_file.est_deplie()
+    banc.finir()
+
+
+def test_transcrire_n_reunions_et_bouton_sans_cible_masque(vue, banc, melange,  # noqa: F811
+                                                           mode_distant):
+    a, b, c, d = melange
+    _selectionner(vue, c, d)
+    p = vue._panneau_selection
+    assert p.bouton_transcrire.isHidden() and p.bouton_generer.bouton.text() == "Générer 1 CR"
+    _selectionner(vue, a, b)
+    p.bouton_transcrire.bouton.click()
+    banc.finir()
+    assert banc.jobs == [("voxtral", identite_reunion(a)), ("voxtral", identite_reunion(b))]
+
+
+def test_refaire_une_seule_confirmation_groupee_et_case_oubliee(vue, banc, melange,  # noqa: F811
+                                                                questions, mode_distant):
+    a, b, c, d = melange
+    banc.config.set("mistral_confidentialite_acceptee", False)
+    banc.barriere.clear()
+    _selectionner(vue, a, b, c, d)
+    p = vue._panneau_selection
+    p.refaire.setChecked(True)
+    assert p.bouton_generer.bouton.text() == "Générer 4 CR"
+    p.bouton_generer.bouton.click()
+    assert [q["titre"] for q in questions] == ["Remplacer 1 compte-rendu ?",
+                                               "Envoyer 4 réunions à Mistral ?"]
+    assert "Les 3 autres réunions n’en ont pas encore." in questions[0]["description"]
+    assert "L’audio de 2 réunions" in questions[1]["description"]
+    assert "la transcription des 2 autres partent" in questions[1]["description"]
+    assert len(_ajoutees(banc)) == 4
+    assert not p.refaire.isChecked()
+    banc.finir()
+
+
+def test_un_refus_n_ajoute_rien(vue, banc, melange, monkeypatch, mode_distant):  # noqa: F811
+    monkeypatch.setattr(rv_module.dialogues, "confirmer", lambda *_a, **_k: False)
+    _selectionner(vue, *melange)
+    vue._panneau_selection.refaire.setChecked(True)
+    vue._panneau_selection.bouton_transcrire.bouton.click()
+    assert banc.file.vide() and len(vue._chemins_selectionnes()) == 4
+
+
+def test_modele_ponctuel_du_lot(vue, banc, melange, mode_distant):  # noqa: F811
+    banc.config.set("prompts", [{"titre": "A", "contenu": "a"}, {"titre": "B", "contenu": "b"}])
+    a, b, *_ = melange
+    _selectionner(vue, a, b)
+    vue.menu_modeles_lot().actions()[1].trigger()
+    banc.finir()
+    assert banc.prompts == ["b", "b"]
+
+
+def test_lot_en_local_whisper_puis_texte_chez_mistral(vue, banc, melange, questions,  # noqa: F811
+                                                      mode_local):
+    banc.config.set("mistral_confidentialite_acceptee", False)
+    a, b, *_ = melange
+    _selectionner(vue, a, b)
+    vue._panneau_selection.bouton_generer.bouton.click()
+    assert questions[0]["description"].startswith("La transcription des 2 réunions part")
+    banc.finir()
+    assert [j for j, _ in banc.jobs] == ["whisper", "cr", "whisper", "cr"]
+
+
+def test_la_liste_de_la_selection_garde_sa_hauteur(vue, banc, melange, mode_distant):  # noqa: F811
+    """Redessinée alors qu'elle est déjà à l'écran (3ᵉ ⌘-clic, fin d'un traitement)."""
+    _selectionner(vue, *melange[:2])
+    deux = vue._panneau_selection._defil.height()
+    _selectionner(vue, *melange)
+    assert vue._panneau_selection._defil.height() > deux > 60
