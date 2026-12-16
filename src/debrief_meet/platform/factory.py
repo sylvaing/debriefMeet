@@ -5,6 +5,7 @@ import logging
 import platform
 import sys
 from dataclasses import dataclass
+from typing import Callable
 
 from debrief_meet.core import mode_transcription
 from debrief_meet.platform.interfaces import (
@@ -43,6 +44,9 @@ class Adaptateurs:
     # Notifications natives à boutons (docs/55). None = repli `showMessage` du tray
     # (Windows et Linux pour l'instant, macOS sans pyobjc).
     notifications: NotificationsSysteme | None = None
+    # Couleur réelle de la barre qui porte l'icône de tray (True = sombre, None =
+    # inconnue). None = pas de lecture possible : couleur par défaut de la plateforme.
+    lire_barre_sombre: Callable[[], bool | None] | None = None
 
 
 def _os_courant() -> str:
@@ -110,7 +114,17 @@ def _macos() -> Adaptateurs:
         demarrage_auto=DemarrageAutoMacOS(),
         raccourcis=raccourcis,
         notifications=_notifications_macos(),
+        lire_barre_sombre=_lecteur_barre_macos(),
     )
+
+
+def _lecteur_barre_macos() -> Callable[[], bool | None] | None:
+    try:
+        from debrief_meet.platform.macos.apparence_barre import barre_sombre
+        return barre_sombre
+    except Exception as exc:
+        logger.info("Apparence de la barre des menus indisponible (%s)", exc)
+        return None
 
 
 def _notifications_macos() -> NotificationsSysteme | None:

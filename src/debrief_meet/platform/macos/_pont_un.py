@@ -1,5 +1,5 @@
-"""Pont pyobjc vers `UNUserNotificationCenter` (docs/55 §3.3) — le SEUL module de
-l'app qui importe pyobjc. Tout ce qui se teste sans macOS vit dans
+"""Pont pyobjc vers `UNUserNotificationCenter` (docs/55 §3.3) — avec
+`apparence_barre.py`, les seuls modules de l'app qui importent pyobjc. Tout ce qui se teste sans macOS vit dans
 `notifications_un.py` ; ici, uniquement la traduction vers les objets Cocoa.
 
 ⚠️ Tous les rappels de ce module arrivent sur un thread GCD (mesuré : `Dummy-1`),

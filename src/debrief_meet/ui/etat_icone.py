@@ -19,6 +19,10 @@ l'application :
 ⚠️ Ne pas dériver ce choix de `QGuiApplication.styleHints().colorScheme()` : celui-ci
 rapporte la préférence claire/sombre de l'application, sans rapport avec la couleur
 du bandeau — sous Ubuntu en thème clair, il resterait noir.
+
+⚠️ Une icône à pastille n'est pas un template, donc macOS ne la reteint pas : sur une
+barre sombre (fond d'écran foncé), son contour restait gris ardoise. Le tray passe
+donc `barre_sombre` lu sur la barre réelle (`platform/macos/apparence_barre.py`).
 """
 from __future__ import annotations
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import sys
 import time
+from typing import Callable
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QCursor, QIcon, QKeySequence, QPainter, QPixmap
@@ -26,7 +27,7 @@ from debrief_meet.platform.interfaces import (
 )
 from debrief_meet.ui import dialogues  # noqa: F401 — les tests y substituent `confirmer`
 from debrief_meet.ui.dates_fr import formater_chrono_long, titre_par_defaut
-from debrief_meet.ui.etat_icone import icone_wavemark_pour_etat
+from debrief_meet.ui.etat_icone import PASTILLES, icone_wavemark_pour_etat
 from debrief_meet.ui.fenetre_principale import FenetrePrincipale
 from debrief_meet.ui.gestionnaire_diarization import GestionnaireDiarization
 from debrief_meet.ui.icones import icone_phosphor, icone_svg_teintee
@@ -43,6 +44,10 @@ logger = logging.getLogger(__name__)
 _LINUX = sys.platform.startswith("linux")
 
 _TAILLE_ICONE_MENU = 14
+
+# Relecture de la couleur de la barre tant qu'une pastille est affichée (le fond
+# d'écran peut changer) ; arrêtée le reste du temps.
+_PERIODE_BARRE_MS = 2000
 
 # Menu à 3 états (docs/54 §4.12, maquette `Tray`) — libellés exacts.
 LIBELLE_DEMARRER = "Démarrer une réunion"
@@ -245,6 +250,7 @@ class IconeTray(QSystemTrayIcon):
         parent: QWidget | None = None,
         gestionnaire_cr_mistral: object | None = None,
         notifications: NotificationsSysteme | None = None,
+        lire_barre_sombre: Callable[[], bool | None] | None = None,
     ) -> None:
         super().__init__(parent)
         self._machine = machine
@@ -278,6 +284,12 @@ class IconeTray(QSystemTrayIcon):
         self._timer_chrono = QTimer(self)
         self._timer_chrono.setInterval(1000)
         self._timer_chrono.timeout.connect(self._actualiser_en_tete)
+
+        self._lire_barre_sombre = lire_barre_sombre
+        self._barre_sombre: bool | None = None
+        self._timer_barre = QTimer(self)
+        self._timer_barre.setInterval(_PERIODE_BARRE_MS)
+        self._timer_barre.timeout.connect(self._verifier_barre)
 
         self._construire_menu()
         self._actualiser_icone(EtatVisuel.REPOS)
@@ -452,7 +464,19 @@ class IconeTray(QSystemTrayIcon):
             self._menu.popup(QCursor.pos())
 
     def _actualiser_icone(self, etat: EtatVisuel) -> None:
+        """Seules les icônes à pastille dépendent de la barre lue : au repos, c'est le
+        template que macOS reteint lui-même, écran par écran — le garder tel quel."""
+        if etat in PASTILLES and self._lire_barre_sombre is not None:
+            self._barre_sombre = self._lire_barre_sombre()
+            self._timer_barre.start()
+            self.setIcon(icone_wavemark_pour_etat(etat, barre_sombre=self._barre_sombre))
+            return
+        self._timer_barre.stop()
         self.setIcon(icone_wavemark_pour_etat(etat))
+
+    def _verifier_barre(self) -> None:
+        if self._lire_barre_sombre() != self._barre_sombre:
+            self._actualiser_icone(self._etat_visuel)
 
     def _actualiser_libelles(self, mode: Mode) -> None:
         """Montre les entrées de l'état courant (docs/54 §4.12)."""

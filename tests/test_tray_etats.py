@@ -505,3 +505,52 @@ def test_le_tray_affiche_l_image_de_l_etat_arbitre(env):
         tray.definir_etat_visuel(etat)
         assert tray.icon().pixmap(22, 22).toImage() == \
             icone_wavemark_pour_etat(etat).pixmap(22, 22).toImage()
+
+
+# ══ Contour de l'icône à pastille selon la barre réelle (macOS) ══════════════════
+
+@pytest.fixture
+def env_barre(qapp, tmp_path):
+    barre = {"sombre": True}
+    machine = MachineEtats()
+    cfg = _config(tmp_path)
+    fenetre = FenetrePrincipale(machine, cfg)
+    tray = IconeTray(machine, cfg, fenetre_principale=fenetre,
+                     lire_barre_sombre=lambda: barre["sombre"])
+    yield barre, tray
+    tray._timer_barre.stop()
+    tray._timer_chrono.stop()
+    fenetre._recording_controller._timer.stop()
+
+
+def _image_tray(tray):
+    return tray.icon().pixmap(22, 22).toImage()
+
+
+@pytest.mark.parametrize("etat", [EtatVisuel.RESULTAT_A_VOIR, EtatVisuel.ERREUR])
+def test_contour_de_la_pastille_suit_la_barre(env_barre, etat):
+    barre, tray = env_barre
+    tray.definir_etat_visuel(etat)
+    assert _image_tray(tray) == _image(etat, True)
+    barre["sombre"] = False                    # le fond d'écran change, pastille affichée
+    tray._timer_barre.timeout.emit()
+    assert _image_tray(tray) == _image(etat, False)
+    assert _image(etat, True) != _image(etat, False)
+
+
+def test_barre_illisible_garde_la_couleur_de_la_plateforme(env_barre):
+    barre, tray = env_barre
+    barre["sombre"] = None
+    tray.definir_etat_visuel(EtatVisuel.RESULTAT_A_VOIR)
+    assert _image_tray(tray) == _image(EtatVisuel.RESULTAT_A_VOIR, None)
+
+
+def test_au_repos_icone_par_defaut_et_aucune_relecture(env_barre):
+    """Sans pastille, macOS reteint le template : la barre lue ne doit pas s'en mêler."""
+    _, tray = env_barre
+    tray.definir_etat_visuel(EtatVisuel.RESULTAT_A_VOIR)
+    assert tray._timer_barre.isActive()
+    tray.definir_etat_visuel(EtatVisuel.REPOS)
+    assert not tray._timer_barre.isActive()
+    assert _image_tray(tray) == _image(EtatVisuel.REPOS, None)
+    assert tray.icon().isMask() is icone_wavemark_pour_etat(EtatVisuel.REPOS).isMask()

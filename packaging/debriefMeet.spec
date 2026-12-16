@@ -67,6 +67,8 @@ hiddenimports = [
     # fonction de la fabrique — un import raté ne se verrait qu'à l'exécution, sous
     # forme de repli silencieux sur showMessage.
     "debrief_meet.platform.macos._pont_un",
+    "debrief_meet.platform.macos.apparence_barre",   # même raison : repli silencieux
+    "AppKit",
     "objc",
     "Foundation",
     "UserNotifications",
