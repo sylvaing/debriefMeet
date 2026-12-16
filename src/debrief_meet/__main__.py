@@ -455,6 +455,10 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     app.aboutToQuit.connect(adaptateurs.systeme.terminer)
     if adaptateurs.moteur is not None:
         app.aboutToQuit.connect(adaptateurs.moteur.terminer)
+    # En dernier : tests de connexion et chargement de modèle, sans gestionnaire à eux
+    # (le moteur terminé débloque un chargement en cours).
+    from debrief_meet.core.arret_threads import arreter_threads_proteges, sortir
+    app.aboutToQuit.connect(lambda: arreter_threads_proteges())
 
     # Commande initiale (ex: --toggle-reunion sans instance existante)
     if commande_initiale:
@@ -469,7 +473,7 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     logger.info("debriefMeet démarré")
     code = app.exec()
     passer_la_main_apres_exec()
-    sys.exit(code)
+    sortir(code)
 
 
 def options_logs(config) -> dict:

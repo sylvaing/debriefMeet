@@ -6,11 +6,16 @@ Stratégie en 3 temps (docs/26) :
    (ex. MoteurTranscription.terminer) puis re-wait
 3. si toujours vivant : dé-parenter le thread et le fuir volontairement
    (référence module) — un leak à l'exit vaut mieux qu'un SIGABRT.
+   La référence ne suffit pas à la sortie : Python détruit aussi les objets des modules,
+   donc le QThread en marche. `sortir()` termine alors le process sans finalisation.
 """
 from __future__ import annotations
 
 import logging
-from typing import Callable
+import os
+import sys
+import time
+from typing import Callable, NoReturn
 
 from PySide6.QtCore import QThread
 
@@ -91,3 +96,32 @@ def _retirer(cle: int) -> None:
             entree[0].wait()
             del _threads_vivants[i]
             return
+
+
+def arreter_threads_proteges(timeout_ms: int = 1_000) -> None:
+    """À la fermeture : arrête les threads de `proteger_thread` encore en vol (test de
+    connexion, téléchargement d'un modèle…), que personne d'autre n'attend. `timeout_ms`
+    est le budget TOTAL : un serveur muet peut retenir une requête Mistral 10 minutes,
+    la sortie n'attend pas sa réponse (cf. `sortir`)."""
+    fin = time.monotonic() + timeout_ms / 1000
+    deja_fuis = {id(thread) for thread, _garder in _threads_fuites}
+    for thread, garder in list(_threads_vivants):
+        if id(thread) not in deja_fuis:
+            reste_ms = max(0, int((fin - time.monotonic()) * 1000))
+            arreter_thread(thread, reste_ms, garder=garder)
+
+
+def sortir(code: int) -> NoReturn:
+    """Fin du process, tous les arrêts propres étant faits. Si un thread tourne encore,
+    la finalisation de Python détruirait son QThread → « Destroyed while thread is still
+    running », SIGABRT : on sort sans elle, journal vidé."""
+    if any(thread.isRunning() for thread, _garder in _threads_fuites + _threads_vivants):
+        logger.warning("Sortie avec un traitement encore en vol — sans finalisation")
+        logging.shutdown()
+        for flux in (sys.stdout, sys.stderr):
+            try:
+                flux.flush()
+            except Exception:  # noqa: BLE001 — flux absent (app figée sans console)
+                pass
+        os._exit(code)
+    sys.exit(code)
