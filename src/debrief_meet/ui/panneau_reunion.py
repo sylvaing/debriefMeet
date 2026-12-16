@@ -9,6 +9,8 @@ job ici : le panneau se teste en cliquant et en regardant ce qu'il émet.
 """
 from __future__ import annotations
 
+import html
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from debrief_meet.core.fichiers import NOTE_IMPORT
 from debrief_meet.core.markdown_html import convertir
 from debrief_meet.ui import actions_reunion as A
 from debrief_meet.ui.icones import icone_phosphor, icone_svg_teintee
@@ -69,6 +72,30 @@ class DetailReunion:
     regenerer: bool = False                  # Mistral configuré → « Régénérer… » possible
     renommable: bool = True
     job_actif: bool = False                  # un traitement tourne (une seule file)
+    importee: bool = False                   # vient d'un fichier : locuteurs non identifiés
+
+
+_MOTIF_PARAGRAPHE_IMPORT = re.compile(r"\*\*\[([\d:]+)\]\*\* (.*)", re.DOTALL)
+
+
+def apercu_import(texte: str) -> str:
+    """HTML de l'aperçu d'une transcription importée : les positions dans une colonne à
+    gauche (planche `ImportTexte`). Le fichier, lui, garde `**[01:12]** …`."""
+    style_note = f"color: {C.INK600}; font-size: 13px;"
+    lignes = [f'<tr><td colspan="2" style="{style_note}">'
+              "Audio importé : les propos ne sont attribués à personne.</td></tr>"]
+    for bloc in re.split(r"\n\s*\n", texte.strip()):
+        if bloc.strip() in ("---", f"> {NOTE_IMPORT}"):
+            continue
+        m = _MOTIF_PARAGRAPHE_IMPORT.fullmatch(bloc.strip())
+        propos = html.escape(m.group(2) if m else bloc.strip()).replace("\n", "<br>")
+        if m:
+            lignes.append(
+                f"<tr><td width=\"64\" style=\"font-family: '{MONO}'; {style_note}\">"
+                f'{m.group(1)}</td><td>{propos}</td></tr>')
+        else:
+            lignes.append(f'<tr><td colspan="2">{propos}</td></tr>')
+    return f'<table width="100%" cellspacing="0" cellpadding="6">{"".join(lignes)}</table>'
 
 
 # ── Petits composants ────────────────────────────────────────────────────────────
@@ -739,6 +766,8 @@ class PanneauReunion(QWidget):
         if texte is not None:
             if onglet == ONGLET_CR:
                 self.apercu.setHtml(convertir(texte))
+            elif d.importee:
+                self.apercu.setHtml(apercu_import(texte))
             else:
                 self.apercu.setPlainText(texte)
             self._pile.setCurrentWidget(self.apercu)

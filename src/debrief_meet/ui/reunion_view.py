@@ -49,6 +49,7 @@ from debrief_meet.core.fichiers import (
     chemin_locuteurs,
     date_heure_reunion,
     duree_reunion,
+    est_importee,
     formater_duree,
     identite_reunion,
     pistes_audio_existantes,
@@ -611,6 +612,7 @@ class ReunionView(QWidget):
                            and self._gestionnaire_cr_mistral.disponible()),
             job_actif=self._job_en_cours()[0] is not None,
             renommable=chemin != self._chemin_actif,
+            importee=est_importee(chemin),
         )
 
     def _chemin_panneau(self) -> Path | None:
