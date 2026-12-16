@@ -21,6 +21,10 @@ alors que l'information tient dans les dernières lignes.
 from __future__ import annotations
 
 import subprocess
+import tempfile
+import threading
+import unicodedata
+from typing import Callable, Iterable
 
 #: Nombre de lignes de stderr conservées (les dernières : ffmpeg y met son verdict).
 MAX_LIGNES_STDERR = 5
@@ -68,3 +72,126 @@ def executer(exe: str, *args: str) -> None:
             f"ffmpeg code {exc.returncode} : {resumer_stderr(exc.stderr)}"
             f" — commande : {' '.join(abreger(a) for a in commande)}"
         ) from exc
+
+
+# ── Commande longue : suivie et annulable (import d'un fichier audio, #24) ──────
+
+#: Fin de stderr conservée en mémoire : un fichier abîmé peut produire une ligne
+#: d'erreur par trame décodée.
+_MAX_STDERR = 256 * 1024
+
+
+class OperationAnnulee(Exception):
+    """L'utilisateur a renoncé (ou l'app se ferme) : ce n'est pas un échec."""
+
+
+class Annulation:
+    """Jeton partagé entre le thread qui convertit et celui qui peut renoncer.
+
+    `demander()` tue ffmpeg immédiatement — l'attente d'une ligne de progression ne
+    suffirait pas, ffmpeg peut rester muet sur un disque réseau qui ne répond plus.
+    `clore()` ferme la porte : après lui il est trop tard pour annuler, ce qui évite
+    qu'un « Annuler » cliqué à la dernière milliseconde laisse croire à un import
+    abandonné alors qu'il est fait."""
+
+    def __init__(self) -> None:
+        self._verrou = threading.Lock()
+        self._demandee = False
+        self._close = False
+        self._processus: subprocess.Popen | None = None
+
+    @property
+    def demandee(self) -> bool:
+        with self._verrou:
+            return self._demandee
+
+    def demander(self) -> bool:
+        """Annule et rend True — ou False s'il est trop tard (`clore()` déjà passé)."""
+        with self._verrou:
+            if self._close:
+                return False
+            self._demandee = True
+            if self._processus is not None:
+                self._processus.kill()
+            return True
+
+    def clore(self) -> bool:
+        """Fin de la période annulable. False si l'annulation a été demandée avant."""
+        with self._verrou:
+            if self._demandee:
+                return False
+            self._close = True
+            return True
+
+    def _suivre(self, processus: subprocess.Popen | None) -> None:
+        with self._verrou:
+            self._processus = processus
+            if processus is not None and self._demandee:
+                processus.kill()
+
+
+def masquer(texte: str, secrets: Iterable[str]) -> str:
+    """Remplace chaque secret par « <fichier> ». Les deux formes Unicode sont
+    cherchées : macOS rend des noms décomposés (« e » + accent)."""
+    formes = {unicodedata.normalize(f, secret)
+              for secret in secrets if secret for f in ("NFC", "NFD")}
+    for forme in sorted(formes, key=len, reverse=True):
+        texte = texte.replace(forme, "<fichier>")
+    return texte
+
+
+def _lancer(commande: list[str], annulation: Annulation,
+            sur_ligne: Callable[[str], None] | None = None) -> tuple[int, str]:
+    """(code de sortie, stderr). Lève `OperationAnnulee` si `annulation` a été demandée.
+
+    stderr va dans un fichier temporaire : un `PIPE` que personne ne lit se remplit et
+    bloque ffmpeg pour toujours."""
+    if annulation.demandee:
+        raise OperationAnnulee
+    with tempfile.TemporaryFile() as erreurs:
+        processus = subprocess.Popen(
+            commande, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=erreurs,
+            encoding="utf-8", errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        annulation._suivre(processus)
+        try:
+            for ligne in processus.stdout:
+                if sur_ligne is not None:
+                    sur_ligne(ligne.strip())
+            code = processus.wait()
+        finally:
+            annulation._suivre(None)
+            if processus.poll() is None:     # `sur_ligne` a levé
+                processus.kill()
+                processus.wait()
+            processus.stdout.close()
+        if annulation.demandee:
+            raise OperationAnnulee
+        taille = erreurs.seek(0, 2)
+        erreurs.seek(max(0, taille - _MAX_STDERR))
+        return code, erreurs.read().decode("utf-8", "replace")
+
+
+def executer_suivi(exe: str, *args: str, annulation: Annulation,
+                   sur_ligne: Callable[[str], None] | None = None,
+                   secrets: Iterable[str] = ()) -> None:
+    """Comme `executer`, pour une commande longue : chaque ligne de stdout est passée à
+    `sur_ligne` (`-progress pipe:1`) et `annulation` peut tuer ffmpeg à tout moment.
+
+    `secrets` : textes masqués dans l'`ErreurFfmpeg` — le nom d'un fichier importé peut
+    contenir un nom de client, et ce message part au journal."""
+    commande = [exe, *args]
+    code, stderr = _lancer(commande, annulation, sur_ligne)
+    if code != 0:
+        secrets = tuple(secrets)
+        raise ErreurFfmpeg(
+            f"ffmpeg code {code} : {resumer_stderr(masquer(stderr, secrets))}"
+            f" — commande : {' '.join(abreger(masquer(a, secrets)) for a in commande)}")
+
+
+def lire_entete(exe: str, source: str, *, annulation: Annulation) -> str:
+    """Description d'un fichier (durée, flux, métadonnées) telle que ffmpeg l'écrit sur
+    stderr. `ffprobe` n'est pas embarqué. Le code de sortie est **ignoré** : sans fichier
+    de sortie, cette commande finit toujours en erreur."""
+    _code, stderr = _lancer([exe, "-hide_banner", "-nostdin", "-i", source], annulation)
+    return stderr

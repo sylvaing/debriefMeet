@@ -98,3 +98,6 @@ helpers/macos/sck-audio/SCKAudioCapture
 *.aiff
 *.caf
 *.opus
+# Seule exception : les échantillons SYNTHÉTIQUES de l'import (#23) — sinus générés par
+# tests/fixtures/import_audio/generer.sh, jamais un enregistrement.
+!tests/fixtures/import_audio/sinus*.*

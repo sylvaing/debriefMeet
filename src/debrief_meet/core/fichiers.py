@@ -58,10 +58,46 @@ def chemins_audio_reunion(md: Path) -> tuple[Path, Path]:
     return md.with_name("moi"), md.with_name("systeme")
 
 
+# Réunion importée d'un fichier (#24). La piste seule ne suffit pas à la reconnaître :
+# « Supprimer l'audio » l'efface, et le CR doit encore savoir que personne n'est
+# identifié. D'où ce commentaire, que tout réécrivain de `transcription.md` conserve.
+MARQUEUR_IMPORT = "<!-- source: import -->"
+_MOTIF_IMPORT = re.compile(rf"^{re.escape(MARQUEUR_IMPORT)}\s*$", re.MULTILINE)
+
+
+def chemin_audio_import(md: Path) -> Path:
+    """Chemin **sans extension** de la piste unique d'une réunion importée. Ni « moi » ni
+    « systeme » : tous les participants y sont mélangés, la ranger dans `moi` attribuerait
+    tous les propos à l'utilisateur."""
+    return md.with_name("import")
+
+
+def est_importee(md: Path) -> bool:
+    """La réunion vient-elle d'un fichier importé ? Reste vrai une fois l'audio supprimé."""
+    base = chemin_audio_import(md)
+    if any(base.with_suffix(ext).exists() for ext in (".opus", ".wav")):
+        return True
+    try:
+        return _MOTIF_IMPORT.search(md.read_text(encoding="utf-8")) is not None
+    except OSError:
+        return False
+
+
+def marquer_importee(md: Path) -> None:
+    """Pose le marqueur d'import sous le H1 (sans effet s'il y est déjà)."""
+    try:
+        texte = md.read_text(encoding="utf-8")
+    except OSError:
+        return
+    if not _MOTIF_IMPORT.search(texte):
+        md.write_text(_inserer_sous_h1(texte, MARQUEUR_IMPORT), encoding="utf-8")
+
+
 def pistes_audio_existantes(md: Path) -> list[Path]:
-    """Fichiers audio retenus (`.opus`/`.wav`) présents à côté du `.md` (Moi + Système)."""
+    """Fichiers audio retenus (`.opus`/`.wav`) présents à côté du `.md` (Moi + Système,
+    ou la piste unique d'une réunion importée)."""
     out: list[Path] = []
-    for base in chemins_audio_reunion(md):
+    for base in (*chemins_audio_reunion(md), chemin_audio_import(md)):
         for ext in (".opus", ".wav"):
             p = base.with_suffix(ext)
             if p.exists():
@@ -267,6 +303,18 @@ def definir_titre(md: Path, titre: str) -> None:
     md.write_text(f"# {titre}\n\n{texte}", encoding="utf-8")
 
 
+def _inserer_sous_h1(texte: str, commentaire: str) -> str:
+    """`texte` avec `commentaire` sur sa propre ligne juste après le H1 (en tête sans H1)."""
+    lignes = texte.splitlines(keepends=True)
+    for i, ligne in enumerate(lignes):
+        if ligne.startswith("# "):
+            if not ligne.endswith("\n"):
+                lignes[i] = ligne + "\n"
+            lignes.insert(i + 1, commentaire + "\n")
+            return "".join(lignes)
+    return f"{commentaire}\n{texte}"
+
+
 def definir_duree(md: Path, secondes: int) -> None:
     """Écrit (ou met à jour) la durée en secondes dans un commentaire HTML, juste après
     le H1. Invisible au rendu Markdown ; lu ensuite par `duree_reunion`."""
@@ -278,15 +326,7 @@ def definir_duree(md: Path, secondes: int) -> None:
     if _MOTIF_DUREE.search(texte):
         md.write_text(_MOTIF_DUREE.sub(marqueur, texte, count=1), encoding="utf-8")
         return
-    lignes = texte.splitlines(keepends=True)
-    for i, ligne in enumerate(lignes):
-        if ligne.startswith("# "):
-            if not ligne.endswith("\n"):
-                lignes[i] = ligne + "\n"
-            lignes.insert(i + 1, marqueur + "\n")
-            md.write_text("".join(lignes), encoding="utf-8")
-            return
-    md.write_text(f"{marqueur}\n{texte}", encoding="utf-8")
+    md.write_text(_inserer_sous_h1(texte, marqueur), encoding="utf-8")
 
 
 def duree_reunion(md: Path) -> int | None:
@@ -529,6 +569,21 @@ def chemin_reunion(dossier: Path, debut: datetime, titre: str | None = None) -> 
     return cible / "transcription.md"
 
 
+def horodatage_libre(dossier: Path, debut: datetime) -> datetime:
+    """`debut`, avancé d'une seconde tant qu'une réunion de `dossier` porte déjà ce préfixe.
+
+    Le préfixe horodaté est l'**identité** d'une réunion (`resoudre_chemin_reunion`,
+    `identite_reunion`). Deux enregistrements ne commencent pas à la même seconde ; deux
+    imports saisis à « 14:30 », si — et le compteur `-2` de `chemin_reunion` n'y peut
+    rien : il suit le slug, deux titres différents ne le déclenchent même pas. Un
+    renommage pendant la transcription ferait alors échouer le job (#24)."""
+    noms = [d.name for d in dossier.iterdir()] if dossier.is_dir() else []
+    debut = debut.replace(microsecond=0)
+    while any(nom.startswith(nom_dossier_reunion(debut)) for nom in noms):
+        debut += timedelta(seconds=1)
+    return debut
+
+
 class EcrivainReunion:
     def __init__(self, chemin: Path, debut: datetime) -> None:
         self._chemin = chemin
@@ -553,6 +608,15 @@ class EcrivainReunion:
         with self._chemin.open("w", encoding="utf-8") as f:
             f.write(f"# Réunion — {self._debut.strftime('%Y-%m-%d %H:%M')}\n\n")
             f.write(f"> {MARQUEUR_EN_ATTENTE}\n\n")
+
+    def creer_placeholder_import(self, titre: str, duree_s: int) -> None:
+        """`.md` « audio seul » d'un fichier importé, écrit en **une** fois : le watcher
+        liste la réunion dès que ce fichier existe, il doit naître complet. Le dossier
+        existe déjà, avec sa piste."""
+        titre = titre.strip() or f"{_PREFIXE_DEFAUT}{self._debut.strftime('%Y-%m-%d %H:%M')}"
+        self._chemin.write_text(
+            f"# {titre}\n<!-- duree_s: {max(0, int(duree_s))} -->\n{MARQUEUR_IMPORT}\n\n"
+            f"> {MARQUEUR_EN_ATTENTE}\n\n", encoding="utf-8")
 
     def ajouter_tranche(
         self,
@@ -698,3 +762,45 @@ def _entrelaces(
         else:
             groupes.append([locuteur, texte])
     return [(g[0], g[1]) for g in groupes]
+
+
+# ── Transcription d'une réunion importée (#25) ─────────────────────────────────
+#
+# Une seule piste où tout le monde parle : aucun nom devant les propos. Une étiquette
+# fausse est pire que pas d'étiquette — d'où un format à part, qui ne passe jamais par
+# `_entrelaces` (« Moi » / « Participants »).
+
+NOTE_IMPORT = "Audio importé — locuteurs non identifiés."
+_PARAGRAPHE_PAUSE_S = 2.0      # seuils choisis à l'estime (#22 §10)
+_PARAGRAPHE_DUREE_S = 60.0
+
+
+def _formater_position(secondes: float) -> str:
+    """Position dans l'enregistrement : « 01:12 », « 1:02:15 » au-delà d'une heure."""
+    s = max(0, int(secondes))
+    heures, minutes, s = s // 3600, s // 60 % 60, s % 60
+    return f"{heures}:{minutes:02d}:{s:02d}" if heures else f"{minutes:02d}:{s:02d}"
+
+
+def paragraphes_import(texte: str, segments: "list[tuple[float, float, str]]") -> str:
+    """Texte d'un import en paragraphes `**[MM:SS]** …`, depuis ses segments
+    `(début, fin, texte)`.
+
+    Nouveau paragraphe à un début de segment, après une pause ou quand le paragraphe
+    devient long. Sans segments horodatés : `texte` brut, sans position — un segment
+    unique de durée nulle en est un cas, c'est ainsi que `mistral.transcription` range
+    une réponse qui n'en contient aucun."""
+    utiles = sorted(((d, f, t.strip()) for d, f, t in segments if t.strip()),
+                    key=lambda s: s[0])
+    if not utiles or (len(utiles) == 1 and utiles[0][1] <= utiles[0][0]):
+        return texte.strip()
+    paragraphes: list[tuple[float, list[str]]] = []
+    fin_precedente = 0.0
+    for debut, fin, propos in utiles:
+        if (not paragraphes or debut - fin_precedente >= _PARAGRAPHE_PAUSE_S
+                or debut - paragraphes[-1][0] >= _PARAGRAPHE_DUREE_S):
+            paragraphes.append((debut, []))
+        paragraphes[-1][1].append(propos)
+        fin_precedente = max(fin_precedente, fin)
+    return "\n\n".join(f"**[{_formater_position(debut)}]** {' '.join(propos)}"
+                       for debut, propos in paragraphes)

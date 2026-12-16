@@ -276,6 +276,24 @@ class TestHelperSwift:
         )
 
 
+# Échantillons synthétiques de l'import (sinus de 2 s, cf. generer.sh).
+DOSSIER_IMPORT = Path(__file__).parent / "fixtures" / "import_audio"
+ECHANTILLONS_IMPORT = sorted(p.name for p in DOSSIER_IMPORT.glob("sinus*.*"))
+
+
+def _verifier_deux_secondes_sonores(exe: str, opus: Path, dossier: Path) -> None:
+    """`opus` dure ~2 s et contient du son : un fichier non vide ne suffirait pas."""
+    from scipy.io import wavfile
+
+    wav = dossier / "verif.wav"
+    subprocess.run([exe, "-y", "-v", "error", "-i", str(opus), str(wav)],
+                   check=True, capture_output=True)
+    taux, audio = wavfile.read(wav)
+    assert audio.ndim == 1, "la piste importée doit être mono"
+    assert abs(len(audio) / taux - 2.0) < 0.15
+    assert abs(audio.astype("float32")).mean() > 100
+
+
 @pytest.mark.skipif(not IS_MACOS, reason="ffmpeg embarqué macOS uniquement")
 class TestFfmpegVendor:
     """ffmpeg LGPL embarqué (docs/16-packaging-macos.md §5.5).
@@ -321,14 +339,11 @@ class TestFfmpegVendor:
         ).stdout
         assert "libopus" in encoders
 
-    # `--disable-everything` n'active QUE ce qui est listé dans `build_ffmpeg.sh` :
-    # toute nouvelle invocation de ffmpeg dans le code peut donc marcher en dev
-    # (ffmpeg Homebrew complet) et échouer DANS L'APP LIVRÉE. Deux occurrences
-    # réelles : `aselect`/`asetpts` absents (compaction des silences cassée depuis
-    # toujours, docs/48) et le muxer `segment` absent (repli découpage Mistral, CR
-    # d'une réunion de 1 h 52 perdu le 2026-09-02). Les deux étaient invisibles à la
-    # lecture du code comme à `make test` — d'où ces deux tests, qui interrogent le
-    # binaire réellement livré.
+    # L'app livrée utilise CE binaire, le dev celui de Homebrew. Tant que le build était
+    # réduit à une liste de composants, trois fonctions ont été cassées dans l'app livrée
+    # sans que `make test` le voie (compaction des silences, repli découpage, import).
+    # Il est complet depuis le 2026-12-16 ; ces tests interrogent le binaire livré pour
+    # que cela reste vrai.
     MUXERS_REQUIS = {
         "opus": "rétention audio (core/fichiers.py)",
         "wav": "repli WAV Mistral + passe 1 de la compaction",
@@ -358,7 +373,7 @@ class TestFfmpegVendor:
         for muxer, usage in self.MUXERS_REQUIS.items():
             assert muxer in dispo, (
                 f"muxer {muxer} absent du binaire embarqué — {usage} échouera "
-                f"dans l'app livrée (ajouter à --enable-muxer dans build_ffmpeg.sh)"
+                "dans l'app livrée"
             )
 
     def test_binaire_a_les_filtres_utilises_par_le_code(self):
@@ -368,7 +383,7 @@ class TestFfmpegVendor:
         for filtre, usage in self.FILTRES_REQUIS.items():
             assert filtre in dispo, (
                 f"filtre {filtre} absent du binaire embarqué — {usage} échouera "
-                f"dans l'app livrée (ajouter à --enable-filter dans build_ffmpeg.sh)"
+                "dans l'app livrée"
             )
 
     def _opus_de_test(self, tmp_path, duree_s: int = 40):
@@ -475,6 +490,73 @@ class TestFfmpegVendor:
         segments = decoupage.decouper_piste(source, tmp_path / "out", limite_s=2)
         assert len(segments) >= 2, f"découpage sans effet : {segments}"
         assert all(s.stat().st_size > 0 for s in segments)
+
+    # Import d'un fichier audio (#23) : M4A, MP3 et FLAC étaient refusés (code 183) par
+    # le binaire embarqué, et lui seul — l'import aurait marché en dev et échoué dans
+    # l'app livrée macOS, 3ᵉ occurrence de cette famille.
+    DEMUXERS_IMPORT = ("mov", "mp3", "aac", "wav", "ogg", "flac", "matroska")
+    DECODEURS_IMPORT = ("aac", "alac", "amrnb", "amrwb", "mp3float", "flac", "vorbis",
+                        "opus", "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_u8")
+
+    def test_binaire_a_les_demuxers_et_decodeurs_de_l_import(self):
+        if not self.BINAIRE.exists():
+            pytest.skip("ffmpeg non compilé — lancer : bash packaging/build_ffmpeg.sh")
+        # Un demuxer peut porter plusieurs noms : « mov,mp4,m4a,3gp,3g2,mj2 ».
+        demuxers = {n for noms in self._noms("-demuxers") for n in noms.split(",")}
+        decodeurs = self._noms("-decoders")
+        for attendus, dispo in ((self.DEMUXERS_IMPORT, demuxers),
+                                (self.DECODEURS_IMPORT, decodeurs)):
+            absents = set(attendus) - dispo
+            assert not absents, (
+                f"{absents} absent(s) du binaire embarqué — l'import échouera dans l'app "
+                "livrée")
+
+    @pytest.mark.parametrize("nom", ECHANTILLONS_IMPORT)
+    def test_conversion_reelle_de_chaque_format_avec_le_binaire_embarque(
+            self, nom, tmp_path):
+        """La commande de l'app, sur un échantillon de chaque format — la présence des
+        composants ne dit rien de la chaîne complète (ni des *parsers*, que ffmpeg ne
+        liste pas)."""
+        if not self.BINAIRE.exists():
+            pytest.skip("ffmpeg non compilé — lancer : bash packaging/build_ffmpeg.sh")
+        from debrief_meet.core.ffmpeg import executer
+        from debrief_meet.core.import_audio import arguments_conversion
+
+        sortie = tmp_path / "import.opus"
+        executer(str(self.BINAIRE), *arguments_conversion(DOSSIER_IMPORT / nom, sortie))
+        _verifier_deux_secondes_sonores(str(self.BINAIRE), sortie, tmp_path)
+
+    def test_binaire_vise_la_version_minimale_de_l_app(self):
+        """Sinon il vise le macOS du Mac qui compile, plus récent que celui promis."""
+        if not self.BINAIRE.exists():
+            pytest.skip("ffmpeg non compilé — lancer : bash packaging/build_ffmpeg.sh")
+        sortie = subprocess.run(["otool", "-l", str(self.BINAIRE)],
+                                capture_output=True, text=True, check=True).stdout
+        assert "minos 14.4" in sortie
+
+    @pytest.mark.parametrize("options, attendu", [
+        ("--disable-gpl --disable-everything --enable-libopus", 1),
+        ("--disable-gpl --enable-libopus", 0),
+    ])
+    def test_un_binaire_reduit_est_reconstruit(self, tmp_path, options, attendu):
+        """`valider_binaire` refuse (`return 1` → reconstruction) un build d'avant le
+        2026-12-16 resté dans `packaging/vendor/`, et accepte un build complet."""
+        faux = tmp_path / "ffmpeg"
+        faux.write_text(f'#!/bin/bash\necho "configuration: {options} libopus"\n')
+        faux.chmod(0o755)
+        script = self.BUILD_SH.read_text(encoding="utf-8")
+        fonction = script[script.index("valider_binaire() {"):script.index("\nif [[ -x")]
+        resultat = subprocess.run(
+            ["bash", "-c", f'err() {{ exit 9; }}; otool() {{ echo entete; }}\n{fonction}\n'
+             f'valider_binaire "{faux}"'], capture_output=True, text=True)
+        assert resultat.returncode == attendu, resultat.stderr
+
+
+def test_un_echantillon_d_import_par_extension_acceptee():
+    """Toute extension proposée à l'utilisateur est réellement convertie par les tests."""
+    from debrief_meet.core.import_audio import EXTENSIONS
+
+    assert {Path(n).suffix.lstrip(".") for n in ECHANTILLONS_IMPORT} == set(EXTENSIONS)
 
 
 @pytest.mark.skipif(not IS_MACOS, reason="PortAudio recompilé : macOS uniquement")

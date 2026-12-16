@@ -161,6 +161,7 @@ class FenetrePrincipale(QMainWindow):
         barre.preferences_demandees.connect(self.afficher_preferences)
         barre.retour_demande.connect(self.afficher_reunion)
         barre.recherche_change.connect(self._reunion_view.definir_recherche)
+        barre.import_demande.connect(self._reunion_view.importer_enregistrement)
         # États vides (docs/54 §4.10) : « Effacer la recherche » vide le champ ; sans
         # aucune réunion, la recherche est grisée.
         self._reunion_view.recherche_effacee.connect(barre.recherche.clear)

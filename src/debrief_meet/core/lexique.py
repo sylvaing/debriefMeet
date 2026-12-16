@@ -76,17 +76,22 @@ _MARQUEUR_TRANSCRIPTION = "Voici la transcription"
 
 def completer_prompt(prompt: str, config) -> str:
     """`prompt` complété du bloc de corrections si le lexique est actif et non vide —
-    sinon le prompt inchangé, à l'identique (pas de rstrip parasite).
-
-    Le bloc est inséré avant la dernière ligne « Voici la transcription… » quand le
-    prompt en contient une (groupé avec les instructions, au plus près du contenu) ;
-    sans elle, il est mis en TÊTE de prompt — jamais en fin, où il se retrouverait au
-    contact direct de la transcription concaténée derrière."""
+    sinon le prompt inchangé, à l'identique (pas de rstrip parasite)."""
     if not config.get("lexique_actif"):
         return prompt
     bloc = bloc_instructions(config.get("lexique_corrections"))
     if bloc is None:
         return prompt
+    return inserer_consigne(prompt, bloc)
+
+
+def inserer_consigne(prompt: str, bloc: str) -> str:
+    """`prompt` avec `bloc` parmi ses instructions.
+
+    Le bloc est inséré avant la dernière ligne « Voici la transcription… » quand le
+    prompt en contient une (groupé avec les instructions, au plus près du contenu) ;
+    sans elle, il est mis en TÊTE de prompt — jamais en fin, où il se retrouverait au
+    contact direct de la transcription concaténée derrière."""
     tronc = prompt.rstrip()
     idx = tronc.rfind(_MARQUEUR_TRANSCRIPTION)
     if idx == -1:

@@ -244,7 +244,7 @@ jobs:
       - name: Outils Homebrew (create-dmg, pkg-config)
         run: brew install --quiet create-dmg pkg-config
 
-      # ffmpeg LGPL minimal compilé depuis les sources (opus + ffmpeg, ~10 min) :
+      # ffmpeg LGPL complet compilé depuis les sources (opus + ffmpeg, ~10 min) :
       # mis en cache sur le hash du script, qui épingle versions et SHA256 ;
       # build_ffmpeg.sh est idempotent et REVALIDE le binaire restauré.
       - name: Cache du ffmpeg LGPL compilé
