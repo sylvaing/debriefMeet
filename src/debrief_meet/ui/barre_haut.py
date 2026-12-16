@@ -171,6 +171,7 @@ class BarreHaut(QWidget):
     recherche_change = Signal(str)
     preferences_demandees = Signal()
     retour_demande = Signal()
+    import_demande = Signal()
 
     def __init__(self, local: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -233,6 +234,22 @@ class BarreHaut(QWidget):
             f" border-radius: 8px; padding: 0 8px 0 4px; font-size: 14px; }}")
         self.recherche.textChanged.connect(self.recherche_change)
         lay.addWidget(self.recherche)
+
+        self.bouton_importer = QPushButton(" Importer", page)
+        self.bouton_importer.setObjectName("boutonImporter")
+        self.bouton_importer.setToolTip("Importer un enregistrement audio ou vidéo")
+        self.bouton_importer.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.bouton_importer.setFixedHeight(38)
+        self.bouton_importer.setIcon(
+            icone_svg_teintee(icone_phosphor("download-simple"), C.INK600, 16))
+        self.bouton_importer.setIconSize(QSize(16, 16))
+        self.bouton_importer.setStyleSheet(
+            f"QPushButton#boutonImporter {{ background: {C.SURFACE}; color: {C.INK900};"
+            f" border: 1px solid {C.BORDER_CONTROL}; border-radius: 8px; padding: 0 14px;"
+            f" font-size: 14px; font-weight: 500; }}"
+            f"QPushButton#boutonImporter:hover {{ border-color: {C.ACCENT}; color: {C.ACCENT_INK}; }}")
+        self.bouton_importer.clicked.connect(self.import_demande)
+        lay.addWidget(self.bouton_importer)
 
         self.bouton_enregistrement = BoutonEnregistrement(page)
         lay.addWidget(self.bouton_enregistrement)

@@ -69,6 +69,12 @@ from debrief_meet.ui.generateur_cr_mistral import (
     TACHE_TRANSCRIPTION,
     GestionnaireCRMistral,
 )
+from debrief_meet.ui.import_audio import (
+    VoileDepot,
+    demander_import,
+    fichiers_deposes,
+    refuser_plusieurs_fichiers,
+)
 from debrief_meet.ui.liste_reunions import ListeReunions
 from debrief_meet.ui.panneau_reunion import (
     ONGLET_CR,
@@ -188,6 +194,7 @@ class ReunionView(QWidget):
         # du flux CR (docs/42 §4.1) : la détection reste locale, sur `_store_bluemind`.
         self._synchro_bluemind = synchro_bluemind
         self._proposition_en_cours = False
+        self._import_en_cours = False
         self._en_rechargement = False
         self._premier_chargement = True
         self._chemin_actif: Path | None = None
@@ -250,9 +257,16 @@ class ReunionView(QWidget):
         self._pile_detail.addWidget(self._panneau_enr)
         self._panneau_premiere = PanneauPremiereReunion(self)
         self._panneau_premiere.connecter_agenda.connect(self.ouvrir_assistant_bluemind)
+        self._panneau_premiere.importer_demande.connect(self.importer_enregistrement)
         self._pile_detail.addWidget(self._panneau_premiere)
         self._aucune_reunion: bool | None = None
         layout.addWidget(self._pile_detail, 1)
+
+        # Dépôt d'un fichier n'importe où sur la page (#26). L'aperçu accepte les dépôts
+        # par défaut : il les prendrait à la page, d'où un voile qui clignote.
+        self.setAcceptDrops(True)
+        self._panneau.apercu.setAcceptDrops(False)
+        self._voile_depot = VoileDepot(self)
 
         self._liste.selectionModel().selectionChanged.connect(self._sur_selection_change)
         self._proxy.layoutChanged.connect(self._sur_selection_change)
@@ -570,6 +584,7 @@ class ReunionView(QWidget):
                           and self._gestionnaire.disponible()),
             job_actif=self._job_en_cours()[0] is not None,
             a_transcription=not ligne.en_attente,
+            importee=est_importee(ligne.chemin),
             raccourci_transcrire=_raccourci_transcrire_lisible(),
             raccourci_supprimer=_raccourci_supprimer_lisible(),
         )
@@ -1141,6 +1156,9 @@ class ReunionView(QWidget):
         peut s'appuyer dessus, sinon l'audio, avec son nombre de pistes et sa durée."""
         if self._config.get("mistral_confidentialite_acceptee"):
             return True
+        note = "Cette question n’est posée qu’une fois."
+        if not cr and est_importee(chemin) and transcription_en_attente(chemin):
+            note += " Annuler garde la réunion en « Audio seul »."
         if cr and not transcription_en_attente(chemin):
             description = ("La transcription part vers l’API Mistral, hébergée en Europe, "
                            "pour la rédaction du compte-rendu. Rien n’est envoyé sans "
@@ -1157,11 +1175,86 @@ class ReunionView(QWidget):
                 self, titre="Envoyer cette réunion à Mistral ?", description=description,
                 label_action="Envoyer", icone="file-arrow-up",
                 intention=dialogues.Intention.ACCENT,
-                note="Cette question n’est posée qu’une fois."):
+                note=note):
             return False
         self._config.set("mistral_confidentialite_acceptee", True)
         self._config.sauvegarder()
         return True
+
+    # ── Import d'un fichier audio (#26) ─────────────────────────────────────────
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 — override Qt
+        if fichiers_deposes(event.mimeData()):
+            event.acceptProposedAction()
+            self._voile_depot.montrer()
+
+    def dragLeaveEvent(self, _event) -> None:  # noqa: N802 — override Qt
+        self._voile_depot.hide()
+
+    def dropEvent(self, event) -> None:  # noqa: N802 — override Qt
+        self._voile_depot.hide()
+        fichiers = fichiers_deposes(event.mimeData())
+        if not fichiers:
+            return
+        event.acceptProposedAction()
+        # Après le retour à la boucle d'événements : une feuille modale ouverte d'ici
+        # laisserait l'explorateur de fichiers en attente de la fin du dépôt.
+        QTimer.singleShot(0, self, lambda: self._sur_depot(fichiers))
+
+    def _sur_depot(self, fichiers: list[Path]) -> None:
+        if len(fichiers) > 1:
+            refuser_plusieurs_fichiers(self, len(fichiers))
+            return
+        self.importer_enregistrement(fichiers[0])
+
+    def importer_enregistrement(self, source: Path | None = None) -> None:
+        """Importe un fichier comme réunion ; sans `source`, le demande d'abord.
+        Possible pendant un enregistrement : rien de partagé, sauf du processeur."""
+        if self._import_en_cours:
+            return
+        self._import_en_cours = True
+        try:
+            resultat = demander_import(
+                self, self._dossier(), source=source if isinstance(source, Path) else None,
+                local=self._transcrit_sur_place(), mistral_pret=self._mistral_pret,
+                configurer_mistral=self._ouvrir_assistant_mistral)
+        finally:
+            self._import_en_cours = False
+        if resultat is None:
+            return
+        # Une réunion importée peut être ancienne : sans cela, un filtre ou une
+        # recherche la cacherait, et rien ne dirait où elle est passée.
+        self._volet.filtres.choisir("toutes")
+        self.definir_recherche("")
+        self.recherche_effacee.emit()
+        self.selectionner_reunion(resultat.chemin)
+        self._panneau.afficher_toast("Réunion importée")
+        if resultat.transcrire:
+            self._transcrire_apres_import(resultat.chemin)
+
+    def _transcrit_sur_place(self) -> bool:
+        """Même choix que le bouton « Transcrire » (`actions_reunion._principale`)."""
+        return (mode_transcription.avec_transcription_locale()
+                and self._gestionnaire is not None and self._gestionnaire.disponible())
+
+    def _mistral_pret(self) -> bool:
+        return (self._gestionnaire_cr_mistral is not None
+                and self._gestionnaire_cr_mistral.disponible())
+
+    def _transcrire_apres_import(self, chemin: Path) -> None:
+        """« Transcrire dès l'import » — SEUL point à changer quand la file de
+        traitements existera (#17) : le « un traitement tourne déjà » deviendra une mise
+        en file, avec le rang annoncé dans la feuille."""
+        if self._job_en_cours()[0] is not None:
+            dialogues.avertir(
+                self, titre="Réunion importée, pas encore transcrite",
+                description="Un autre traitement est en cours. La réunion reste en « Audio "
+                "seul » : cliquez sur « Transcrire » quand il sera terminé.",
+                icone="clock-counter-clockwise", label_fermer="OK")
+        elif self._transcrit_sur_place():
+            self._transcrire(chemin)
+        else:
+            self._transcrire_mistral(chemin)
 
     # ── Transcription distante seule (Voxtral, sans CR) ─────────────────────────
 

@@ -91,7 +91,7 @@ def apercu_import(texte: str) -> str:
         propos = html.escape(m.group(2) if m else bloc.strip()).replace("\n", "<br>")
         if m:
             lignes.append(
-                f"<tr><td width=\"64\" style=\"font-family: '{MONO}'; {style_note}\">"
+                f"<tr><td width=\"80\" style=\"white-space: nowrap; font-family: '{MONO}'; {style_note}\">"
                 f'{m.group(1)}</td><td>{propos}</td></tr>')
         else:
             lignes.append(f'<tr><td colspan="2">{propos}</td></tr>')
@@ -621,7 +621,10 @@ class PanneauReunion(QWidget):
                 widget.hide()
                 widget.setParent(None)
                 widget.deleteLater()
-        self._zone_bluemind.setVisible(detail.correspondances is not None or detail.associe)
+        self._zone_bluemind.setVisible(
+            detail.correspondances is not None or detail.associe or detail.importee)
+        if detail.importee:
+            self._lay_bluemind.addWidget(self._pastille_import())
         if detail.associe:
             zone = _ZoneCliquable(self._zone_bluemind)
             zone.setObjectName("participantsAssocies")
@@ -684,9 +687,26 @@ class PanneauReunion(QWidget):
                 lay.addWidget(compte)
             zone.clique.connect(self.association_demandee)
             self._lay_bluemind.addWidget(zone)
-        else:
-            self._zone_bluemind.setVisible(False)
         self._lay_bluemind.addStretch(1)
+
+    def _pastille_import(self) -> QFrame:
+        """« Audio importé » : une information, pas un bouton."""
+        pastille = QFrame(self._zone_bluemind)
+        pastille.setObjectName("pastilleImport")
+        pastille.setFixedHeight(30)
+        pastille.setStyleSheet(
+            f"QFrame#pastilleImport {{ background: {C.DIVIDER}; border: none; border-radius: 15px; }}")
+        lay = QHBoxLayout(pastille)
+        lay.setContentsMargins(12, 0, 12, 0)
+        lay.setSpacing(6)
+        icone = QLabel(pastille)
+        icone.setPixmap(icone_svg_teintee(
+            icone_phosphor("download-simple"), C.INK600, 14).pixmap(14, 14))
+        lay.addWidget(icone)
+        texte = QLabel("Audio importé", pastille)
+        texte.setStyleSheet(f"color: {C.INK700}; font-size: 13px; background: transparent;")
+        lay.addWidget(texte)
+        return pastille
 
     def _peindre_echec(self, barre: A.BarreActions) -> None:
         self.bandeau.setVisible(barre.bandeau is not None)

@@ -127,7 +127,7 @@ _TITRES_GENERIQUES = {
 }
 
 
-def bandeau_echec(echec: EchecReunion) -> Bandeau:
+def bandeau_echec(echec: EchecReunion, importee: bool = False) -> Bandeau:
     """Libellés du bandeau (maquette `Erreurs`, tableau docs/54 §4.8)."""
     cat = echec.erreur.categorie
     if cat is Categorie.QUOTA:
@@ -146,6 +146,11 @@ def bandeau_echec(echec: EchecReunion) -> Bandeau:
         return Bandeau(TON_ROUGE, "La clé Mistral a été refusée",
                        "Elle a peut-être été révoquée ou mal copiée. Corrigez-la puis "
                        "relancez : l’audio est intact.")
+    if cat is Categorie.AUCUN_AUDIO and importee:
+        # Ni micro ni sortie audio n'y sont pour rien : le fichier est arrivé muet.
+        return Bandeau(TON_GRIS, "Aucun son exploitable dans ce fichier",
+                       "L’enregistrement importé est silencieux. Vérifiez le fichier "
+                       "d’origine, puis importez-le à nouveau.")
     if cat is Categorie.AUCUN_AUDIO:
         return Bandeau(TON_GRIS, "Aucun son exploitable dans cette réunion",
                        "Les deux pistes sont silencieuses. Vérifiez le micro et la sortie "
@@ -154,7 +159,7 @@ def bandeau_echec(echec: EchecReunion) -> Bandeau:
                    echec.erreur.message)
 
 
-def boutons_echec(echec: EchecReunion) -> tuple[BoutonEchec, ...]:
+def boutons_echec(echec: EchecReunion, importee: bool = False) -> tuple[BoutonEchec, ...]:
     cat = echec.erreur.categorie
     if cat is Categorie.QUOTA:
         return (BoutonEchec("Réessayer", REESSAYER, "prim"),
@@ -165,8 +170,10 @@ def boutons_echec(echec: EchecReunion) -> tuple[BoutonEchec, ...]:
     if cat is Categorie.CLE:
         return (BoutonEchec("Corriger la clé", CORRIGER_CLE, "prim"),)
     if cat is Categorie.AUCUN_AUDIO:
-        return (BoutonEchec("Vérifier le micro", VERIFIER_MICRO),
-                BoutonEchec("Supprimer la réunion", SUPPRIMER, "danger"))
+        supprimer = BoutonEchec("Supprimer la réunion", SUPPRIMER, "danger")
+        if importee:
+            return (supprimer,)
+        return (BoutonEchec("Vérifier le micro", VERIFIER_MICRO), supprimer)
     return (BoutonEchec("Réessayer", REESSAYER, "prim"),
             BoutonEchec("Copier le détail", COPIER_DETAIL))
 
@@ -208,6 +215,7 @@ class ContexteActions:
     moteur_local: bool = False                  # transcription locale lançable
     job_actif: bool = False                     # un traitement tourne (une seule file)
     a_transcription: bool = False               # transcription réelle (pas le marqueur)
+    importee: bool = False                      # piste unique : locuteurs non identifiables
     raccourci_transcrire: str = "⌘T"
     raccourci_supprimer: str = "⌫"
     # Échec non résolu ; `etat` est alors l'état des FICHIERS (jamais `ECHEC`), pour que
@@ -281,8 +289,9 @@ def _retranscrire(ctx: ContexteActions) -> EntreeMenu | None:
 
 
 def _locuteurs(ctx: ContexteActions) -> tuple[BoutonLocuteurs | None, bool]:
-    """Mode local seulement : Identifier → « Identification… » → Nommer (N) → rien."""
-    if not ctx.local or ctx.etat not in (HistoryState.TRANSCRIT, HistoryState.CR_DISPONIBLE):
+    """Mode local seulement : Identifier → « Identification… » → Nommer (N) → rien.
+    Jamais sur un import : la diarization attend les pistes séparées (#22)."""
+    if ctx.importee or not ctx.local or ctx.etat not in (HistoryState.TRANSCRIT, HistoryState.CR_DISPONIBLE):
         return None, False
     if ctx.locuteurs is EtatLocuteurs.EN_COURS:
         return None, True
@@ -310,7 +319,8 @@ def barre_actions(ctx: ContexteActions) -> BarreActions:
     principale = None if en_cours else _principale(ctx)
     bandeau, echec = None, ()
     if ctx.echec is not None and not en_cours:
-        bandeau, echec = bandeau_echec(ctx.echec), boutons_echec(ctx.echec)
+        bandeau, echec = (bandeau_echec(ctx.echec, ctx.importee),
+                          boutons_echec(ctx.echec, ctx.importee))
         avec_cr = ctx.etat is HistoryState.CR_DISPONIBLE
         # Une seule file de jobs : « Réessayer » attend, comme l'action principale.
         echec = tuple(

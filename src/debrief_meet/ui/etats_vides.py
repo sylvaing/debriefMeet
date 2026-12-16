@@ -153,6 +153,7 @@ class PanneauPremiereReunion(QWidget):
     """« Votre première réunion » — panneau de droite tant qu'aucune réunion n'existe."""
 
     connecter_agenda = Signal()
+    importer_demande = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -187,6 +188,19 @@ class PanneauPremiereReunion(QWidget):
                                 "Un clic, puis « Copier le CR » pour le coller dans "
                                 "Pipedrive ou un mail.", bloc))
         lay.addLayout(etapes)
+
+        self.lien_import = QLabel(
+            "Déjà un enregistrement, sur un téléphone par exemple ? "
+            f'<a href="#importer" style="color: {C.ACCENT_INK}; font-weight: 600;'
+            ' text-decoration: none;">Importer un enregistrement</a>')
+        self.lien_import.setWordWrap(True)
+        self.lien_import.setStyleSheet(f"color: {C.INK600}; font-size: 14px;")
+        # Atteignable au clavier, comme un bouton (les liens d'un QLabel ne le sont pas
+        # avec les seuls drapeaux par défaut).
+        self.lien_import.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
+                                                 | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+        self.lien_import.linkActivated.connect(lambda _lien: self.importer_demande.emit())
+        lay.addWidget(self.lien_import)
 
         self.encart_agenda = QFrame(bloc)
         self.encart_agenda.setObjectName("encartAgenda")
