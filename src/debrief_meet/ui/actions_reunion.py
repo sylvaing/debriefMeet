@@ -13,6 +13,12 @@ from enum import Enum, auto
 
 from debrief_meet.core.erreurs_traitement import Categorie, ErreurTraitement
 from debrief_meet.ui.status_pill import HistoryState
+from debrief_meet.ui.textes_file import (
+    PAUSES,
+    note_avant_ajout,
+    ordinal,
+    texte_pause_reunion,
+)
 
 # Clés d'action — l'unique vocabulaire partagé entre ce module, le panneau et la vue.
 TRANSCRIRE = "transcrire"                    # transcription (locale en mode local)
@@ -35,6 +41,7 @@ COPIER_DETAIL = "copier_detail"              # message complet, pour le support
 OUVRIR_CONSOLE_MISTRAL = "ouvrir_console_mistral"
 CORRIGER_CLE = "corriger_cle"                # assistant Mistral, directement à l'étape 3
 VERIFIER_MICRO = "verifier_micro"            # Préférences (réglages audio)
+RETIRER_DE_LA_FILE = "retirer_de_la_file"
 
 # Traitement qui a échoué — décide de ce que « Réessayer » relance.
 TACHE_CR = "cr"
@@ -46,7 +53,8 @@ LIBELLE_EN_COURS_CR = "Génération du CR en cours…"
 LIBELLE_EN_COURS_TRANSCRIPTION = "Transcription en cours…"
 LIBELLE_EN_COURS_TRANSCRIPTION_LOCALE = "Transcription sur cet ordinateur…"
 LIBELLE_IDENTIFICATION = "Identification des locuteurs…"
-TOOLTIP_JOB_ACTIF = "Une tâche est déjà en cours"
+TOOLTIP_JOB_ICI = "Un traitement est en cours sur cette réunion"
+TRANSCRIRE_PUIS_CR = "Transcrire puis générer le CR"
 
 
 class EtatLocuteurs(Enum):
@@ -98,6 +106,7 @@ class EchecReunion:
     tache: str
     erreur: ErreurTraitement
     prompt: str | None = None
+    puis_cr: bool = False       # le CR demandé ensuite n'a pas été tenté
 
 
 @dataclass(frozen=True)
@@ -197,6 +206,19 @@ class BarreActions:
     # principal et les boutons d'échec passent en contour, juste après.
     bandeau: Bandeau | None = None
     echec: tuple[BoutonEchec, ...] = ()
+    # File de traitements : indicateur en contour et « Retirer de la file » à la place du
+    # bouton ou, avant le clic, la place qu'aura la réunion.
+    attente: str | None = None
+    retirer: bool = False
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class AttenteFile:
+    """La réunion attend son tour : son rang, et la cause de l'arrêt de la file quand
+    c'est elle qui est en tête."""
+    rang: int
+    pause: Categorie | None = None
 
 
 @dataclass(frozen=True)
@@ -213,7 +235,11 @@ class ContexteActions:
     nb_locuteurs: int = 0
     diarization_prete: bool = False
     moteur_local: bool = False                  # transcription locale lançable
-    job_actif: bool = False                     # un traitement tourne (une seule file)
+    # File de traitements (ticket #15). Un traitement qui tourne ailleurs ne grise plus
+    # rien : il donne une place dans la file, annoncée avant le clic.
+    job_ici: bool = False                       # un traitement tourne sur CETTE réunion
+    prochain_rang: int | None = None            # place d'un ajout ; None = part tout de suite
+    attente: AttenteFile | None = None
     a_transcription: bool = False               # transcription réelle (pas le marqueur)
     importee: bool = False                      # piste unique : locuteurs non identifiables
     raccourci_transcrire: str = "⌘T"
@@ -234,6 +260,12 @@ def _variantes_prompts(ctx: ContexteActions) -> tuple[Variante, ...]:
         for i, (titre, contenu) in enumerate(ctx.prompts))
 
 
+def _variantes_transcrire(ctx: ContexteActions, cle: str) -> tuple[Variante, ...]:
+    if not ctx.mistral:
+        return ()
+    return (Variante("Transcrire", cle), Variante(TRANSCRIRE_PUIS_CR, GENERER_CR))
+
+
 VARIANTES_COPIE_CR = (
     Variante("Mis en forme", COPIER_CR_RICHE, note="Pipedrive, webmail"),
     Variante("Texte brut", COPIER_CR_TEXTE),
@@ -242,23 +274,21 @@ VARIANTES_COPIE_CR = (
 
 
 def _principale(ctx: ContexteActions) -> ActionPrincipale | None:
-    occupe = ctx.job_actif
-    tooltip_occupe = TOOLTIP_JOB_ACTIF if occupe else ""
     if ctx.etat is HistoryState.AUDIO_SEUL:
         if not ctx.audio:
             return ActionPrincipale("Transcrire", TRANSCRIRE, actif=False,
                                     tooltip="Aucun audio à transcrire")
         if ctx.local and ctx.moteur_local:
-            return ActionPrincipale("Transcrire", TRANSCRIRE, actif=not occupe,
-                                    tooltip=tooltip_occupe or "Transcrire sur cet ordinateur")
+            return ActionPrincipale("Transcrire", TRANSCRIRE, tooltip="Transcrire sur cet ordinateur",
+                                    variantes=_variantes_transcrire(ctx, TRANSCRIRE))
         if ctx.mistral is None:
             return ActionPrincipale("Transcrire", TRANSCRIRE, actif=False,
                                     tooltip="Moteur de transcription indisponible")
         if ctx.mistral is False:
             return ActionPrincipale("Transcrire", ASSISTANT_MISTRAL,
                                     tooltip="Configurer la clé Mistral pour transcrire")
-        return ActionPrincipale("Transcrire", TRANSCRIRE_MISTRAL, actif=not occupe,
-                                tooltip=tooltip_occupe or "Transcrire avec Mistral")
+        return ActionPrincipale("Transcrire", TRANSCRIRE_MISTRAL, tooltip="Transcrire avec Mistral",
+                                variantes=_variantes_transcrire(ctx, TRANSCRIRE_MISTRAL))
     if ctx.etat is HistoryState.TRANSCRIT:
         if ctx.mistral is None:
             return None
@@ -266,9 +296,8 @@ def _principale(ctx: ContexteActions) -> ActionPrincipale | None:
             # Jamais un bouton grisé : sans clé, le geste mène à l'assistant (§4.3).
             return ActionPrincipale("Générer le CR", ASSISTANT_MISTRAL,
                                     tooltip="Configurer la clé Mistral pour générer le CR")
-        return ActionPrincipale("Générer le CR", GENERER_CR, actif=not occupe,
-                                tooltip=tooltip_occupe or "Générer le CR (Mistral)",
-                                variantes=_variantes_prompts(ctx) if not occupe else ())
+        return ActionPrincipale("Générer le CR", GENERER_CR, tooltip="Générer le CR (Mistral)",
+                                variantes=_variantes_prompts(ctx))
     if ctx.etat is HistoryState.CR_DISPONIBLE:
         return ActionPrincipale("Copier le CR", COPIER_CR_RICHE,
                                 tooltip="Copier le CR mis en forme",
@@ -285,7 +314,7 @@ def _retranscrire(ctx: ContexteActions) -> EntreeMenu | None:
         "Retranscrire avec Mistral" if ctx.local else "Retranscrire",
         TRANSCRIRE_MISTRAL if ctx.mistral else ASSISTANT_MISTRAL,
         raccourci=ctx.raccourci_transcrire,
-        actif=ctx.audio and not ctx.job_actif)
+        actif=ctx.audio and not ctx.job_ici)
 
 
 def _locuteurs(ctx: ContexteActions) -> tuple[BoutonLocuteurs | None, bool]:
@@ -296,7 +325,7 @@ def _locuteurs(ctx: ContexteActions) -> tuple[BoutonLocuteurs | None, bool]:
     if ctx.locuteurs is EtatLocuteurs.EN_COURS:
         return None, True
     if ctx.locuteurs is EtatLocuteurs.AUCUN:
-        if not ctx.audio or ctx.job_actif:
+        if not ctx.audio or ctx.job_ici or ctx.attente is not None:
             return None, False
         cle = IDENTIFIER_LOCUTEURS if ctx.diarization_prete else ASSISTANT_LOCUTEURS
         return BoutonLocuteurs("Identifier les locuteurs", cle), False
@@ -322,16 +351,33 @@ def barre_actions(ctx: ContexteActions) -> BarreActions:
         bandeau, echec = (bandeau_echec(ctx.echec, ctx.importee),
                           boutons_echec(ctx.echec, ctx.importee))
         avec_cr = ctx.etat is HistoryState.CR_DISPONIBLE
-        # Une seule file de jobs : « Réessayer » attend, comme l'action principale.
         echec = tuple(
             BoutonEchec(b.libelle, b.cle,
-                        b.style if not avec_cr or b.style == "danger" else "sec",
-                        actif=not (b.cle == REESSAYER and ctx.job_actif),
-                        tooltip=TOOLTIP_JOB_ACTIF if b.cle == REESSAYER and ctx.job_actif else "")
+                        b.style if not avec_cr or b.style == "danger" else "sec")
             for b in echec)
         if not avec_cr:
             principale = None
+    attente, note = None, ""
+    if ctx.attente is not None and not en_cours:
+        # Copier un CR existant reste possible ; le reste attend son tour.
+        if ctx.etat is not HistoryState.CR_DISPONIBLE:
+            principale = None
+        echec = ()
+        if ctx.attente.pause is None:
+            bandeau = None
+            attente = f"En attente · {ordinal(ctx.attente.rang)} dans la file"
+        else:
+            bandeau = Bandeau(TON_AMBRE if PAUSES[ctx.attente.pause].ambre else TON_ROUGE,
+                              *texte_pause_reunion(ctx.attente.pause))
+    elif ctx.prochain_rang is not None and (
+            (principale is not None and principale.actif
+             and principale.cle in (TRANSCRIRE, TRANSCRIRE_MISTRAL, GENERER_CR))
+            or any(b.cle == REESSAYER for b in echec)):
+        note = note_avant_ajout(ctx.prochain_rang)
     return BarreActions(
+        attente=attente,
+        retirer=ctx.attente is not None and not en_cours,
+        note=note,
         principale=principale,
         en_cours=en_cours,
         # Comme la maquette : la transcription reste copiable pendant que le CR se

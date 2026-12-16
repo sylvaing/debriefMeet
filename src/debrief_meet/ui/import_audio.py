@@ -64,6 +64,7 @@ from debrief_meet.core.import_audio import (
 )
 from debrief_meet.ui import dialogues
 from debrief_meet.ui.icones import icone_phosphor, icone_svg_teintee
+from debrief_meet.ui.textes_file import note_avant_ajout
 from debrief_meet.ui.theme import C, MONO
 
 logger = logging.getLogger(__name__)
@@ -208,8 +209,11 @@ class FeuilleImport(dialogues.CarteFlottante):
 
     def __init__(self, parent: QWidget | None, source: Path, dossier: Path, *, local: bool,
                  mistral_pret: Callable[[], bool],
-                 configurer_mistral: Callable[[], object]) -> None:
+                 configurer_mistral: Callable[[], object],
+                 prochain_rang: int | None = None) -> None:
         super().__init__(parent, largeur_carte=520)
+        self._note_file = (f" {note_avant_ajout(prochain_rang)}."
+                           if prochain_rang is not None else "")
         self._source = source
         self._dossier = dossier
         self._local = local
@@ -437,7 +441,8 @@ class FeuilleImport(dialogues.CarteFlottante):
             f"QCheckBox {{ font-size: 14px; font-weight: 500; color: {C.INK900}; }}"
             f"QCheckBox:disabled {{ color: {C.INK500}; }}")
         self.note_transcrire.setText(
-            NOTE_LOCAL if self._local else NOTE_MISTRAL if possible else NOTE_SANS_CLE)
+            NOTE_SANS_CLE if not possible
+            else (NOTE_LOCAL if self._local else NOTE_MISTRAL) + self._note_file)
         self.lien_mistral.setVisible(not possible)
 
     @Slot()
@@ -547,14 +552,16 @@ def _textes_echec(source: Path, exc: Exception) -> tuple[str, str]:
 
 def demander_import(parent: QWidget, dossier: Path, *, source: Path | None, local: bool,
                     mistral_pret: Callable[[], bool],
-                    configurer_mistral: Callable[[], object]) -> ReunionImportee | None:
+                    configurer_mistral: Callable[[], object],
+                    prochain_rang: int | None = None) -> ReunionImportee | None:
     """Choix du fichier (si `source` est None), feuille, conversion. None si abandon."""
     while True:
         source = source or choisir_fichier(parent)
         if source is None:
             return None
         feuille = FeuilleImport(parent, source, dossier, local=local, mistral_pret=mistral_pret,
-                                configurer_mistral=configurer_mistral)
+                                configurer_mistral=configurer_mistral,
+                                prochain_rang=prochain_rang)
         accepte = feuille.exec() == QDialog.DialogCode.Accepted
         reunion, erreur = feuille.reunion, feuille.erreur
         feuille.deleteLater()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from debrief_meet.core.erreurs_traitement import Categorie
 from debrief_meet.ui import actions_reunion as A
 from debrief_meet.ui.status_pill import HistoryState as E
 
@@ -18,10 +19,13 @@ def _ctx(etat, **k):
 # ── Action principale (tableau « Barre d'actions ») ─────────────────────────────
 
 @pytest.mark.parametrize("local", [False, True])
-def test_audio_seul_transcrire_sans_fleche(local):
+def test_audio_seul_transcrire_seul_ou_puis_le_cr(local):
     b = A.barre_actions(_ctx(E.AUDIO_SEUL, local=local, moteur_local=local))
     assert b.principale.libelle == "Transcrire"
-    assert b.principale.variantes == ()
+    assert [(v.libelle, v.cle) for v in b.principale.variantes] == [
+        ("Transcrire", b.principale.cle), ("Transcrire puis générer le CR", A.GENERER_CR)]
+    # Sans clé Mistral, pas de CR possible : pas de flèche.
+    assert A.barre_actions(_ctx(E.AUDIO_SEUL, local=True, mistral=False)).principale.variantes == ()
     assert b.principale.cle == (A.TRANSCRIRE if local else A.TRANSCRIRE_MISTRAL)
     assert b.copier_transcription is False
     assert b.locuteurs is None
@@ -99,13 +103,44 @@ def test_copier_la_transcription_pendant_le_cr_seulement_si_elle_existe():
     assert not A.barre_actions(_ctx(E.TRANSCRIPTION_EN_COURS, a_transcription=True)).copier_transcription
 
 
-def test_un_job_actif_desactive_les_lancements():
-    b = A.barre_actions(_ctx(E.TRANSCRIT, job_actif=True))
-    assert b.principale.actif is False and b.principale.tooltip == A.TOOLTIP_JOB_ACTIF
-    assert b.principale.variantes == ()
-    assert b.retranscrire.actif is False
-    # Copier un CR existant n'est pas un job : toujours possible.
-    assert A.barre_actions(_ctx(E.CR_DISPONIBLE, job_actif=True)).principale.actif
+@pytest.mark.parametrize("etat,cle", [
+    (E.AUDIO_SEUL, A.TRANSCRIRE_MISTRAL), (E.TRANSCRIT, A.GENERER_CR)])
+def test_un_job_ailleurs_annonce_le_rang_sans_rien_griser(etat, cle):
+    b = A.barre_actions(_ctx(etat, prochain_rang=4))
+    assert b.principale.actif and b.principale.cle == cle and b.principale.variantes
+    assert b.note == "Passera en 4ᵉ position dans la file"
+    assert A.barre_actions(_ctx(etat)).note == ""              # rien ne tourne : départ immédiat
+
+
+def test_pas_de_rang_annonce_sans_lancement_possible():
+    assert A.barre_actions(_ctx(E.CR_DISPONIBLE, prochain_rang=4)).note == ""
+    assert A.barre_actions(_ctx(E.AUDIO_SEUL, audio=False, prochain_rang=4)).note == ""
+    assert A.barre_actions(_ctx(E.TRANSCRIT, mistral=False, prochain_rang=4)).note == ""
+
+
+def test_reunion_en_attente_rang_et_retrait():
+    b = A.barre_actions(_ctx(E.AUDIO_SEUL, attente=A.AttenteFile(4), prochain_rang=5))
+    assert b.principale is None and b.retirer
+    assert b.attente == "En attente · 4ᵉ dans la file" and b.note == ""
+    assert A.barre_actions(_ctx(E.TRANSCRIT, attente=A.AttenteFile(1))).attente == (
+        "En attente · 1ʳᵉ dans la file")
+    # Copier un CR existant reste possible en attendant le suivant.
+    b = A.barre_actions(_ctx(E.CR_DISPONIBLE, attente=A.AttenteFile(2)))
+    assert b.principale.cle == A.COPIER_CR_RICHE and b.retirer
+
+
+@pytest.mark.parametrize("categorie,ton", [
+    (Categorie.CLE, A.TON_ROUGE), (Categorie.PAIEMENT, A.TON_ROUGE),
+    (Categorie.MODELE, A.TON_ROUGE), (Categorie.RESEAU, A.TON_ROUGE),
+    (Categorie.QUOTA, A.TON_AMBRE), (Categorie.SERVEUR, A.TON_AMBRE)])
+def test_tete_d_une_file_en_pause_bandeau_et_retrait(categorie, ton):
+    b = A.barre_actions(_ctx(E.AUDIO_SEUL, attente=A.AttenteFile(1, categorie)))
+    assert b.bandeau.ton == ton and "La file est en pause" in b.bandeau.texte
+    assert b.retirer and b.attente is None and b.echec == () and b.principale is None
+
+
+def test_un_job_sur_cette_reunion_retient_retranscrire():
+    assert A.barre_actions(_ctx(E.TRANSCRIT, job_ici=True)).retranscrire.actif is False
 
 
 def test_ligne_en_cours_aucune_action():

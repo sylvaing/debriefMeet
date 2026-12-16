@@ -8,9 +8,11 @@ sans aucun retour visuel. Cet arbitre fusionne les deux sources :
 
 * l'état des orchestrateurs **gagne toujours** (le rouge enregistrement prime sur
   l'orange d'un job) ;
-* sinon, un flash bref de fin de job réussi (vert TERMINE, 3 s) ;
-* sinon, un job en cours ⇒ orange TRANSCRIPTION — y compris au retour à IDLE d'un
-  enregistrement pendant lequel un job tournait encore ;
+* sinon, un flash bref à la fin de la file (vert TERMINE, 3 s) ;
+* sinon, la file avance ⇒ orange TRANSCRIPTION, du premier au dernier traitement sans
+  repasser par le vert entre deux — y compris au retour à IDLE d'un enregistrement
+  pendant lequel un job tournait encore ;
+* sinon, la file est en pause ⇒ ERREUR (pastille rouge) ;
 * sinon, une réunion **en échec** non encore ouverte ⇒ ERREUR (pastille rouge) ;
 * sinon, une réunion dont le **résultat attend** d'être vu ⇒ RESULTAT_A_VOIR
   (pastille bleue) ;
@@ -69,11 +71,21 @@ class ArbitreEtatVisuel(QObject):
         self._a_voir: set[str] = set()
         self._en_echec: set[str] = set()
         self._dernier_emis: EtatVisuel | None = None
+        self._file = None
 
     # ── Câblage ──────────────────────────────────────────────────────────────
 
     def suivre_orchestrateur(self, orchestrateur) -> None:
         orchestrateur.etat_visuel_change.connect(self._sur_orchestrateur)
+
+    def suivre_file(self, file) -> None:
+        """La file (`GestionnaireFile`) sait si un autre traitement va suivre : c'est
+        elle qui décide de l'orange et du flash de fin, les gestionnaires ne donnant
+        plus que les pastilles de chaque réunion."""
+        self._file = file
+        file.change.connect(self._emettre)
+        file.terminee.connect(self._sur_file_terminee)
+        file.refusee.connect(lambda md, _erreur: self._sur_job_fini("", md, succes=False))
 
     def suivre_gestionnaire(self, gestionnaire, cle: str) -> None:
         """`gestionnaire` expose demarre(md) puis une paire de fin par tâche qu'il sait
@@ -150,6 +162,12 @@ class ArbitreEtatVisuel(QObject):
     def _sur_job_fini(self, cle: str, md, succes: bool) -> None:
         self._jobs.discard(cle)
         ident = _identite(md)
+        fin = self._file.derniere_fin() if self._file is not None else None
+        if fin is not None and fin.identite == ident and not fin.finale:
+            # Étape intermédiaire, ou réunion qui garde la tête d'une file en pause :
+            # ni résultat à voir, ni échec définitif.
+            self._emettre()
+            return
         sous_les_yeux = ident is not None and self._affichee(md)
         if ident is not None:
             if succes:
@@ -163,6 +181,19 @@ class ArbitreEtatVisuel(QObject):
             # qu'un gris de 3 s qu'on rate si l'on ne regarde pas la barre.
             self._emettre()
             return
+        if self._file is None:
+            self._flasher()
+        else:
+            self._emettre()
+
+    @Slot(object)
+    def _sur_file_terminee(self, bilan) -> None:
+        if bilan.total > len(bilan.echecs):
+            self._flasher()
+        else:
+            self._emettre()
+
+    def _flasher(self) -> None:
         self._flash = EtatVisuel.TERMINE
         self._emettre()
         # `self` en contexte : le timer meurt avec l'arbitre (piège QTimer en tests).
@@ -187,8 +218,10 @@ class ArbitreEtatVisuel(QObject):
             return self._etat_orchestrateur
         if self._flash is not None:
             return self._flash
-        if self._jobs:
+        if self._jobs or (self._file is not None and self._file.avance()):
             return EtatVisuel.TRANSCRIPTION
+        if self._file is not None and self._file.pause() is not None:
+            return EtatVisuel.ERREUR
         if self._en_echec:
             return EtatVisuel.ERREUR
         if self._a_voir:

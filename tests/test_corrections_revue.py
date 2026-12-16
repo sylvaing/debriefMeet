@@ -14,7 +14,6 @@ from tests.test_reunion_view import (
     FauxGestionnaireCRMistral,
     _config,
     _reunion_avec_audio,
-    _reunion_en_attente,
     _selectionner,
     _selectionner_md,
     faux_dialog_association,  # noqa: F401 — fixture
@@ -85,9 +84,9 @@ def test_raccourci_transcrire_sans_cle_ouvre_l_assistant(qapp, machine, tmp_path
     assert ouverts == [0]
 
 
-# ── 4. « Régénérer… » grisé pendant un job ───────────────────────────────────────
+# ── 4. « Régénérer… » grisé pendant un job sur cette réunion seulement ───────────
 
-def test_regenerer_grise_pendant_un_job(qapp, machine, tmp_path):
+def test_regenerer_grise_pendant_un_job_sur_cette_reunion(qapp, machine, tmp_path):
     from debrief_meet.ui import actions_reunion as A
     from debrief_meet.ui.panneau_reunion import ONGLET_CR
     md = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
@@ -101,11 +100,11 @@ def test_regenerer_grise_pendant_un_job(qapp, machine, tmp_path):
     vue._panneau.choisir_onglet(ONGLET_CR)
     lien = vue._panneau.regenerer
     assert not lien.isHidden()
-    assert not lien.isEnabled() and lien.toolTip() == A.TOOLTIP_JOB_ACTIF
-    assert vue._panneau.menu_regenerer() is None
-    gcr._job = None                         # le job se termine
-    vue.recharger()
     assert lien.isEnabled() and vue._panneau.menu_regenerer() is not None
+    gcr._job = md
+    vue.recharger()
+    assert not lien.isEnabled() and lien.toolTip() == A.TOOLTIP_JOB_ICI
+    assert vue._panneau.menu_regenerer() is None
 
 
 # ── 5. Flèches des boutons scindés nommées ───────────────────────────────────────

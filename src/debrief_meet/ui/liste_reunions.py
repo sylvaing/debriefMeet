@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from debrief_meet.ui.bandeau_file import BandeauFile
 from debrief_meet.ui.capture_model import (
     ICONE_REUNION,
     ROLE_GROUPE,
@@ -208,7 +209,7 @@ class DelegueLigneReunion(QStyledItemDelegate):
             icone.paint(painter, x, y_icone, _TAILLE_ICONE, _TAILLE_ICONE)
 
         # Pastille (à droite)
-        badge = badge_pour_etat(etat_affiche_ligne(ligne))
+        badge = badge_pour_etat(etat_affiche_ligne(ligne), ligne.rang_file)
         police_pastille = _police(12, QFont.Weight.DemiBold)
         m = QFontMetrics(police_pastille)
         larg_pastille = m.horizontalAdvance(badge.label) + 20
@@ -219,6 +220,8 @@ class DelegueLigneReunion(QStyledItemDelegate):
         fond.addRoundedRect(QRectF(x_pastille, y_pastille, larg_pastille, haut_pastille),
                             haut_pastille / 2, haut_pastille / 2)
         painter.fillPath(fond, color(badge.bg))
+        if badge.bordure:
+            painter.strokePath(fond, QPen(color(badge.bordure), 1))
         painter.setFont(police_pastille)
         painter.setPen(color(badge.fg))
         painter.drawText(QRectF(x_pastille, y_pastille, larg_pastille, haut_pastille),
@@ -375,6 +378,9 @@ class ListeReunions(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 1, 0)
         lay.setSpacing(0)
+        # Au-dessus des filtres : il montre toute la file, filtrée ou non.
+        self.bandeau_file = BandeauFile(self)
+        lay.addWidget(self.bandeau_file)
         self.filtres = BarreFiltres(self)
         self.filtres.filtre_change.connect(self._sur_filtre)
         lay.addWidget(self.filtres)

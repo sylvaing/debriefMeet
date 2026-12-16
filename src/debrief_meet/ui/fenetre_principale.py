@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QEvent, Signal
+from PySide6.QtCore import QEvent, Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QMainWindow,
@@ -27,6 +27,7 @@ from debrief_meet.core.verificateur_maj import VerificateurMaj
 from debrief_meet.platform.interfaces import DemarrageAuto, MoteurTranscription, PressePapiers
 from debrief_meet.ui.barre_haut import BarreHaut
 from debrief_meet.ui.gestionnaire_diarization import GestionnaireDiarization
+from debrief_meet.ui.gestionnaire_file import GestionnaireFile
 from debrief_meet.ui.generateur_cr_mistral import GestionnaireCRMistral
 from debrief_meet.ui.preferences_view import PreferencesView
 from debrief_meet.ui.recording_controller import RecordingController
@@ -81,6 +82,7 @@ class FenetrePrincipale(QMainWindow):
         gestionnaire_cr_mistral: GestionnaireCRMistral | None = None,
         parent: QWidget | None = None,
         verificateur_maj: VerificateurMaj | None = None,
+        file: GestionnaireFile | None = None,
     ) -> None:
         super().__init__(parent)
         self._machine = machine
@@ -90,12 +92,13 @@ class FenetrePrincipale(QMainWindow):
 
         self._reunion_view = ReunionView(
             config, machine, presse_papiers, gestionnaire, bluemind_store, gestionnaire_cr_mistral,
-            bluemind_synchro, self)
+            bluemind_synchro, self, file=file)
+        self.file = self._reunion_view.file
         self._preferences_view = PreferencesView(
             config, demarrage_auto, moteur, reappliquer_raccourcis,
             bluemind_reinitialiser_sync, bluemind_declencher_sync, self,
             verificateur_maj=verificateur_maj,
-            garde_sortie=lambda: confirmer_sortie(machine, self))
+            garde_sortie=self.confirmer_sortie)
 
         self._pages = QStackedWidget(self)
         self._index_pages: dict[int, int] = {}
@@ -103,6 +106,7 @@ class FenetrePrincipale(QMainWindow):
         self._ajouter_page(PAGE_PREFERENCES, self._preferences_view)
         # « Vérifier le micro » d'un échec « aucun son » (docs/54 §4.8).
         self._reunion_view.preferences_demandees.connect(self._afficher_reglages_audio)
+        self._reunion_view.section_demandee.connect(self._afficher_section)
         self._reunion_view.reunion_ouverte.connect(self.reunion_ouverte)
         self._reunion_view.reunions_listees.connect(self.reunions_listees)
 
@@ -226,8 +230,20 @@ class FenetrePrincipale(QMainWindow):
 
     def _afficher_reglages_audio(self) -> None:
         """« Vérifier le micro » (docs/54 §4.8) : le micro vit dans Transcription."""
+        self._afficher_section("Transcription")
+
+    def _afficher_section(self, titre: str) -> None:
         self.afficher_preferences()
-        self._preferences_view.afficher_section("Transcription")
+        self._preferences_view.afficher_section(titre)
+
+    def agir_sur_la_file(self, cle: str) -> None:
+        """Sortie de pause choisie depuis une notification (clé de `textes_file`)."""
+        self._reunion_view.agir_sur_la_file(cle)
+
+    def confirmer_sortie(self) -> bool:
+        """Garde de toute sortie demandée depuis l'interface (`ui/sortie.py`)."""
+        return confirmer_sortie(self._machine, self, self.file,
+                                self._reunion_view.titre_dans_la_file)
 
     def afficher_preferences(self) -> None:
         self._barre.afficher_preferences(True)
@@ -271,6 +287,26 @@ class FenetrePrincipale(QMainWindow):
         """Relais de `OrchestrateurReunion.reunion_demarree` (docs/43 §9) — la page
         Réunion doit surveiller le sous-dossier de la réunion en cours."""
         self._reunion_view.definir_reunion_active(chemin_md)
+
+    def relier_enregistrement(self, orch) -> None:
+        """Partage du moteur local entre l'enregistrement et la file (ticket #19) :
+        le premier arrivé le garde, l'autre attend."""
+        orch.definir_moteur_demande(self.file.travail_local)
+        self.file.definir_moteur_reserve(orch.moteur_pris)
+        orch.direct_cede.connect(self._reunion_view.sur_direct_cede)
+        # Mis en queue : « Arrêter et quitter » ne doit pas lancer une transcription au
+        # moment où l'app se ferme.
+        orch.a_transcrire.connect(self._transcrire_a_l_arret, Qt.ConnectionType.QueuedConnection)
+        orch.etat_visuel_change.connect(self._sur_etat_enregistrement)
+
+    @Slot(object)
+    def _transcrire_a_l_arret(self, md) -> None:
+        self.file.transcrire([md])
+
+    @Slot(object)
+    def _sur_etat_enregistrement(self, etat: EtatVisuel) -> None:
+        if etat in (EtatVisuel.TERMINE, EtatVisuel.REPOS):
+            self.file.poursuivre()
 
     def showEvent(self, event) -> None:
         # Déclencheur de sync BlueMind « ouverture de la fenêtre » (docs/40 §5) —

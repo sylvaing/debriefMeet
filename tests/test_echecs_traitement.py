@@ -26,6 +26,7 @@ from debrief_meet.core.mistral.client import (
     ErreurModeleIndisponibleMistral,
     ErreurPaiementMistral,
     ErreurQuotaMistral,
+    ErreurReseauMistral,
     ErreurServeurMistral,
 )
 from debrief_meet.core.mistral.pipeline import ErreurAucunAudioMistral
@@ -34,6 +35,7 @@ from debrief_meet.ui import actions_reunion as A
 from debrief_meet.ui import reunion_view as rv_module
 from debrief_meet.ui.liste_reunions import FILTRE_SANS_CR, passe_filtre
 from debrief_meet.ui.reunion_view import ReunionView
+from debrief_meet.ui.sortie import confirmer_sortie
 from debrief_meet.ui.status_pill import HistoryState, badge_pour_etat
 from tests.fakes.adapters import PressePapiersFake
 from tests.test_reunion_view import (
@@ -69,6 +71,7 @@ def _echouer(gestionnaire, signal, md, exc: BaseException) -> None:
     gestionnaire.erreur = classer(exc)
     gestionnaire._job = None
     signal.emit(md, str(exc))
+    gestionnaire.libre.emit()
 
 
 def _boutons_echec(vue) -> list[QPushButton]:
@@ -95,9 +98,10 @@ def _texte_bandeau(vue) -> str:
     (ErreurAuthMistral("Authentification refusée (401)"), Categorie.CLE),
     (ErreurAucunAudioMistral("aucune piste exploitable"), Categorie.AUCUN_AUDIO),
     (ErreurAucunAudio("rien"), Categorie.AUCUN_AUDIO),
-    # Plafond nul : « réessayez dans quelques minutes » serait faux → générique.
-    (ErreurModeleIndisponibleMistral("plafond 0"), Categorie.AUTRE),
-    (ErreurServeurMistral("Erreur serveur (500)"), Categorie.AUTRE),
+    # Plafond nul : surtout pas un quota, « réessayez dans quelques minutes » serait faux.
+    (ErreurModeleIndisponibleMistral("plafond 0"), Categorie.MODELE),
+    (ErreurReseauMistral("délai dépassé"), Categorie.RESEAU),
+    (ErreurServeurMistral("Erreur serveur (500)"), Categorie.SERVEUR),
     (TypeError("unsupported operand"), Categorie.AUTRE),
 ])
 def test_classement_par_type(exc, categorie):
@@ -320,8 +324,7 @@ def test_generique_rouge_message_brut_et_reessayer_relance_la_transcription_loca
     md = _reunion_en_attente(tmp_path)
     vue, g, _, _ = _vue(tmp_path, machine)
     _selectionner_md(vue, md)
-    g._job, g._type_job = md, "transcription"
-    vue._sur_diar_demarre(md)
+    vue._panneau.principale.bouton.click()
     _echouer(g, g.echoue, md, RuntimeError("Transcription différée : aucune piste exploitable"))
 
     assert vue._panneau.bandeau.ton() == A.TON_ROUGE
@@ -330,23 +333,22 @@ def test_generique_rouge_message_brut_et_reessayer_relance_la_transcription_loca
     assert [b.text() for b in _boutons_echec(vue)] == ["Réessayer", "Copier le détail"]
 
     _bouton(vue, "Réessayer").click()
-    assert g.lances_transcription == [md]
+    assert g.lances_transcription == [md, md]
 
 
 def test_generique_locuteurs_reessayer_relance_la_diarization(qapp, machine, tmp_path):
     md = _reunion_avec_audio(tmp_path)
     vue, g, _, _ = _vue(tmp_path, machine)
     _selectionner_md(vue, md)
-    g._job, g._type_job = md, "diarization"
-    vue._sur_diar_demarre(md)
+    vue._generer(md)
     _echouer(g, g.echoue, md, RuntimeError("pyannote : boum"))
 
     assert vue._panneau.bandeau.titre.text() == "L'identification des locuteurs a échoué"
     _bouton(vue, "Réessayer").click()
-    assert g.lances == [md]
+    assert g.lances == [md, md]
 
 
-def test_reessayer_inactif_pendant_un_autre_job(qapp, machine, tmp_path):
+def test_reessayer_pendant_un_autre_job_met_en_fin_de_file(qapp, machine, tmp_path):
     a = _reunion_avec_audio(tmp_path, nom="2026-01-01_10-00-00")
     b = _reunion_avec_audio(tmp_path, nom="2026-01-02_10-00-00")
     vue, _, gcr, _ = _vue(tmp_path, machine)
@@ -354,7 +356,13 @@ def test_reessayer_inactif_pendant_un_autre_job(qapp, machine, tmp_path):
     gcr._job, gcr._tache = b, "cr"
     vue.recharger()
     _selectionner_md(vue, a)
-    assert not _bouton(vue, "Réessayer").isEnabled()
+    assert vue._panneau.note_file.text() == "Passera en 1ʳᵉ position dans la file"
+    _bouton(vue, "Réessayer").click()
+    assert vue.file.rang(a) == 1 and gcr.lances == []
+    # En attente : l'échec n'est plus affiché, mais il revient si on la retire.
+    assert vue._modele.etat_affiche(vue._ligne(a)) is HistoryState.EN_ATTENTE
+    vue._panneau.retirer.click()
+    assert vue._modele.etat_affiche(vue._ligne(a)) is HistoryState.ECHEC
 
 
 # ══ Persistance, effacement, liste ═══════════════════════════════════════════════
@@ -534,6 +542,8 @@ def test_dialogue_premier_envoi_a_mistral_une_seule_fois(qapp, machine, tmp_path
     assert gcr.transcriptions == [md]
     # Deuxième envoi : plus de question (clé existante `mistral_confidentialite_acceptee`).
     gcr._job = None
+    gcr.transcription_terminee.emit(md, md)
+    gcr.libre.emit()
     vue._transcrire_mistral(md)
     assert len(appels) == 1 and gcr.transcriptions == [md, md]
 
@@ -567,6 +577,10 @@ class _FenetreFactice(QObject):
     def __init__(self):
         super().__init__()
         self.montree = 0
+        self.machine = None
+
+    def confirmer_sortie(self):
+        return confirmer_sortie(self.machine, self)
 
     def show(self):
         self.montree += 1
@@ -585,6 +599,7 @@ def _tray(tmp_path, machine, monkeypatch):
     quits = []
     monkeypatch.setattr(mod.QApplication, "quit", lambda *a: quits.append(True))
     fenetre = _FenetreFactice()
+    fenetre.machine = machine
     tray = mod.IconeTray(machine, Config(chemin=tmp_path / "c.json"), fenetre_principale=fenetre)
     return tray, quits, mod, fenetre
 

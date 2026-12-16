@@ -47,6 +47,8 @@ class C:  # ----- Couleurs (hex) -----
     # TEXTE de 12 px sur leur fond pâle demande une encre plus sombre (contraste AA).
     SUCCESS_INK = "#157A52"           # texte « CR disponible » sur SUCCESS_BG
     JOB_INK = "#8A4A00"; JOB_BG = "#FFF4E5"   # « CR en cours », « Transcription… »
+    # File de traitements : contour d'une réunion qui attend, icône du bandeau.
+    JOB_BORDER = "#E9B872"; JOB_FILE = "#B25E00"
     # Bandeau d'attention ambre (Préférences › Transcription, « redémarrage
     # nécessaire ») : fond JOB_BG, bouton plein JOB_INK, ces deux-là pour le reste.
     ATTENTION_BORDER = "#FBD9A8"; ATTENTION_TEXTE = "#5C3300"

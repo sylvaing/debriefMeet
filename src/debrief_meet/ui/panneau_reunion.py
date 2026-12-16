@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from debrief_meet.core.fichiers import NOTE_IMPORT
+from debrief_meet.core.fichiers import NOTE_IMPORT, identite_reunion
 from debrief_meet.core.markdown_html import convertir
 from debrief_meet.ui import actions_reunion as A
 from debrief_meet.ui.icones import icone_phosphor, icone_svg_teintee
@@ -71,7 +71,8 @@ class DetailReunion:
     prompts: tuple[tuple[str, str, bool], ...] = ()
     regenerer: bool = False                  # Mistral configuré → « Régénérer… » possible
     renommable: bool = True
-    job_actif: bool = False                  # un traitement tourne (une seule file)
+    job_ici: bool = False                    # un traitement tourne sur cette réunion
+    vide_attente: tuple[str, str] | None = None   # titre et texte d'un onglet encore vide
     importee: bool = False                   # vient d'un fichier : locuteurs non identifiés
 
 
@@ -235,18 +236,20 @@ def _bouton_icone(icone: str, tooltip: str, parent: QWidget) -> QPushButton:
     return bouton
 
 
-def _indicateur(parent: QWidget) -> QPushButton:
-    """Indicateur orange « … en cours » : un état, pas un bouton (aucun clic, aucun
+def _indicateur(parent: QWidget, attente: bool = False) -> QPushButton:
+    """Indicateur orange « … en cours », en contour quand la réunion attend : un état, pas un bouton (aucun clic, aucun
     focus) — `QPushButton` seulement pour porter l'icône à côté du texte."""
     indicateur = QPushButton(parent)
     indicateur.setObjectName("indicateurEnCours")
     indicateur.setFixedHeight(40)
     indicateur.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     indicateur.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-    indicateur.setIcon(icone_svg_teintee(icone_phosphor("arrows-clockwise"), C.JOB_INK, 16))
+    icone = icone_phosphor("clock") if attente else icone_phosphor("arrows-clockwise")
+    indicateur.setIcon(icone_svg_teintee(icone, C.JOB_INK, 16))
     indicateur.setIconSize(QSize(16, 16))
     indicateur.setStyleSheet(
-        f"QPushButton#indicateurEnCours {{ background: {C.JOB_BG}; color: {C.JOB_INK}; border: none;"
+        f"QPushButton#indicateurEnCours {{ background: {C.SURFACE if attente else C.JOB_BG};"
+        f" color: {C.JOB_INK}; border: {f'1px solid {C.JOB_BORDER}' if attente else 'none'};"
         f" border-radius: 8px; padding: 0 16px; font-size: 14px; font-weight: 600; }}")
     return indicateur
 
@@ -496,6 +499,15 @@ class PanneauReunion(QWidget):
         barre.addWidget(self.principale)
         self.en_cours = _indicateur(self)
         barre.addWidget(self.en_cours)
+        self.en_attente = _indicateur(self, attente=True)
+        barre.addWidget(self.en_attente)
+        self.retirer = QPushButton("Retirer de la file", self)
+        self.retirer.setObjectName("retirerFile")
+        self.retirer.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.retirer.setFixedHeight(40)
+        self.retirer.setStyleSheet(_style_secondaire("retirerFile", (8, 8)))
+        self.retirer.clicked.connect(lambda: self.action_demandee.emit(A.RETIRER_DE_LA_FILE, None))
+        barre.addWidget(self.retirer)
         self.copie = BoutonScinde("copieTranscription", primaire=False, icone="copy", parent=self)
         self.copie.definir("Copier la transcription", True, "Copier la transcription (texte brut)", True,
                            LIBELLE_FLECHE_COPIE)
@@ -516,13 +528,16 @@ class PanneauReunion(QWidget):
         self.dossier = _bouton_icone("folder", "Ouvrir le dossier", self)
         self.dossier.clicked.connect(lambda: self.action_demandee.emit(A.OUVRIR_DOSSIER, None))
         barre.addWidget(self.dossier)
+        self.note_file = QLabel(self)
+        self.note_file.setStyleSheet(f"color: {C.INK600}; font-size: 13px; padding-left: 4px;")
+        barre.addWidget(self.note_file)
         self.toast = QLabel(self)
         self.toast.setStyleSheet(f"color: {C.SUCCESS_INK}; font-size: 13px; padding-left: 4px;")
         self.toast.hide()
         barre.addWidget(self.toast)
         self._timer_toast = QTimer(self)
         self._timer_toast.setSingleShot(True)
-        self._timer_toast.timeout.connect(self.toast.hide)
+        self._timer_toast.timeout.connect(self._fin_toast)
         barre.addStretch(1)
         racine.addLayout(barre)
 
@@ -599,6 +614,10 @@ class PanneauReunion(QWidget):
         """Affiche `detail`. `onglet` choisi par l'appelant au changement de réunion ;
         None (rechargement de la même réunion) garde l'onglet courant."""
         meme_reunion = self._detail is not None and self._detail.chemin == detail.chemin
+        if self._detail is not None and not meme_reunion and (
+                identite_reunion(self._detail.chemin) != identite_reunion(detail.chemin)):
+            self._timer_toast.stop()       # il parlait de la réunion précédente
+            self.toast.hide()
         self._detail = detail
         if not meme_reunion and self.renommage_en_cours():
             self.annuler_renommage()
@@ -745,6 +764,11 @@ class PanneauReunion(QWidget):
         self.en_cours.setVisible(barre.en_cours is not None)
         if barre.en_cours:
             self.en_cours.setText(barre.en_cours)
+        self.en_attente.setVisible(barre.attente is not None)
+        self.en_attente.setText(barre.attente or "")
+        self.retirer.setVisible(barre.retirer)
+        self.note_file.setText(barre.note)
+        self.note_file.setVisible(bool(barre.note) and self.toast.isHidden())
         self.copie.setVisible(barre.copier_transcription)
         self.locuteurs.setVisible(barre.locuteurs is not None)
         if barre.locuteurs is not None:
@@ -761,18 +785,16 @@ class PanneauReunion(QWidget):
         self.onglet_cr.definir_disponible(d.texte_cr is not None)
         self.onglet_tr.definir_disponible(d.texte_transcription is not None)
         self.regenerer.setVisible(onglet == ONGLET_CR and d.texte_cr is not None and d.regenerer)
-        # Une seule file de jobs : grisé (pas masqué) avec la même infobulle que les
-        # autres actions qui attendent.
-        self.regenerer.setEnabled(not d.job_actif)
-        self.regenerer.setToolTip(A.TOOLTIP_JOB_ACTIF if d.job_actif else "")
+        self.regenerer.setEnabled(not d.job_ici)
+        self.regenerer.setToolTip(A.TOOLTIP_JOB_ICI if d.job_ici else "")
         r = d.barre.retranscrire
         sur_tr = onglet == ONGLET_TRANSCRIPTION
         self.retranscrire.setVisible(sur_tr and r is not None)
         if r is not None:
             self.retranscrire.setText(r.libelle)
             self.retranscrire.setEnabled(r.actif)
-            if d.job_actif:
-                self.retranscrire.setToolTip(A.TOOLTIP_JOB_ACTIF)
+            if d.job_ici:
+                self.retranscrire.setToolTip(A.TOOLTIP_JOB_ICI)
             elif not r.actif:
                 self.retranscrire.setToolTip("L'audio de cette réunion a été supprimé.")
             else:
@@ -806,7 +828,12 @@ class PanneauReunion(QWidget):
     def afficher_toast(self, texte: str) -> None:
         self.toast.setText(f"✓  {texte}")
         self.toast.show()
+        self.note_file.hide()          # les deux ne tiennent pas côte à côte
         self._timer_toast.start(_DUREE_TOAST_MS)
+
+    def _fin_toast(self) -> None:
+        self.toast.hide()
+        self.note_file.setVisible(bool(self.note_file.text()))
 
     # ── Menus (construits à la demande, à partir du détail courant) ──
     def _ouvrir_menu(self, menu, ancre: QWidget) -> None:
@@ -831,7 +858,7 @@ class PanneauReunion(QWidget):
         ], self)
 
     def menu_regenerer(self):
-        if self._detail is None or not self._detail.prompts or self._detail.job_actif:
+        if self._detail is None or not self._detail.prompts or self._detail.job_ici:
             return None
         return construire_menu([
             LigneMenu(titre or "Sans titre",
@@ -891,6 +918,8 @@ class PanneauReunion(QWidget):
 
 def textes_vides(d: DetailReunion, onglet: str) -> tuple[str, str]:
     """Titre et texte de l'état vide de l'aperçu (libellés de la maquette)."""
+    if d.vide_attente is not None:
+        return d.vide_attente
     if onglet == ONGLET_CR:
         if d.etat is HistoryState.CR_EN_COURS:
             return ("Le compte-rendu arrive",

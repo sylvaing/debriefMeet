@@ -3,9 +3,10 @@ from __future__ import annotations
 import logging
 import sys
 import time
+from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QAction, QColor, QCursor, QIcon, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from debrief_meet.core.config import Config
+from debrief_meet.core.file_traitements import Bilan
 from debrief_meet.core.modes import EtatVisuel, MachineEtats, Mode
 from debrief_meet.platform.interfaces import (
     ACTION_DEFAUT,
@@ -26,12 +28,13 @@ from debrief_meet.platform.interfaces import (
     NotificationsSysteme,
 )
 from debrief_meet.ui import dialogues  # noqa: F401 — les tests y substituent `confirmer`
+from debrief_meet.ui import textes_file
 from debrief_meet.ui.dates_fr import formater_chrono_long, titre_par_defaut
 from debrief_meet.ui.etat_icone import PASTILLES, icone_wavemark_pour_etat
 from debrief_meet.ui.fenetre_principale import FenetrePrincipale
 from debrief_meet.ui.gestionnaire_diarization import GestionnaireDiarization
+from debrief_meet.ui.gestionnaire_file import GestionnaireFile
 from debrief_meet.ui.icones import icone_phosphor, icone_svg_teintee
-from debrief_meet.ui.sortie import confirmer_sortie
 from debrief_meet.ui.theme import C
 
 logger = logging.getLogger(__name__)
@@ -74,6 +77,12 @@ ACTION_OUVRIR = ActionNotification("ouvrir", "Ouvrir", premier_plan=True)
 ACTION_GENERER_CR = ActionNotification("generer_cr", "Générer le CR", premier_plan=True)
 ACTION_INSTALLER = ActionNotification("installer", "Installer", premier_plan=True)
 ACTION_PLUS_TARD = ActionNotification("plus_tard", "Plus tard")
+ACTION_VOIR_ECHEC = ActionNotification("voir_echec", "Voir l'échec", premier_plan=True)
+# Une par façon de sortir d'une file en pause (`textes_file.PAUSES`).
+ACTIONS_PAUSE = {
+    cle: ActionNotification(cle, libelle.removesuffix(" ↗"), premier_plan=True)
+    for libelle, cle in [t.geste for t in textes_file.PAUSES.values() if t.geste]
+    + [("Reprendre", textes_file.REPRENDRE)]}
 
 # Déclarés au démarrage de l'adaptateur natif (catégories macOS) : TOUT jeu publié
 # par ce module doit figurer ici, sinon sa première notification peut sortir sans
@@ -83,6 +92,8 @@ JEUX_ACTIONS: list[tuple[ActionNotification, ...]] = [
     (ACTION_COPIER_CR, ACTION_OUVRIR),
     (ACTION_GENERER_CR,),
     (ACTION_INSTALLER, ACTION_PLUS_TARD),
+    (ACTION_VOIR_ECHEC,),
+    *((action,) for action in ACTIONS_PAUSE.values()),
 ]
 
 TEXTE_RAPPEL_NATIF = "La réunion sera associée automatiquement."
@@ -251,9 +262,14 @@ class IconeTray(QSystemTrayIcon):
         gestionnaire_cr_mistral: object | None = None,
         notifications: NotificationsSysteme | None = None,
         lire_barre_sombre: Callable[[], bool | None] | None = None,
+        file: GestionnaireFile | None = None,
     ) -> None:
         super().__init__(parent)
         self._machine = machine
+        self._file = file
+        # Fin ou pause de la file survenue pendant un enregistrement : dite à l'arrêt.
+        self._bilan_en_attente: Bilan | None = None
+        self._pause_en_attente = False
         self._gestionnaire_cr_mistral = gestionnaire_cr_mistral
         # Notifications natives à boutons (docs/55) ; None ⇒ `showMessage` seul.
         self._notifications = notifications
@@ -313,6 +329,11 @@ class IconeTray(QSystemTrayIcon):
             gestionnaire_cr_mistral.transcription_terminee.connect(
                 lambda md, _s: self.notifier_fin_reunion(md, TITRE_TRANSCRIPTION_TERMINEE))
 
+        if file is not None:
+            file.change.connect(self._actualiser_ligne_file)
+            file.terminee.connect(self._sur_file_terminee)
+            file.en_pause.connect(self._sur_file_en_pause)
+
         self.setToolTip("debriefMeet")
 
     def _construire_menu(self) -> None:
@@ -338,6 +359,11 @@ class IconeTray(QSystemTrayIcon):
         self._action_en_cours = QAction(_icone_point_rouge(), "", menu)
         self._action_en_cours.setEnabled(False)          # information, pas une action
         menu.addAction(self._action_en_cours)
+
+        self._action_file = QAction(_icone_menu("arrows-clockwise"), "", menu)
+        self._action_file.setEnabled(False)
+        menu.addAction(self._action_file)
+        self._sep_file = menu.addSeparator()
 
         self._action_demarrer = QAction(_icone_menu("record-fill"), LIBELLE_DEMARRER, menu)
         self._action_demarrer.triggered.connect(self._demarrer_reunion)
@@ -445,6 +471,13 @@ class IconeTray(QSystemTrayIcon):
             version, notes_url = self._maj_en_attente
             self._maj_en_attente = None
             self.notifier_maj_disponible(version, notes_url)
+        if mode is Mode.IDLE:
+            bilan, self._bilan_en_attente = self._bilan_en_attente, None
+            pause, self._pause_en_attente = self._pause_en_attente, False
+            if bilan is not None:
+                self._notifier_bilan(bilan)
+            if pause:
+                self._notifier_pause()
 
     def definir_etat_visuel(self, etat: EtatVisuel) -> None:
         """Met à jour la couleur de l'icône selon l'état d'activité."""
@@ -489,6 +522,7 @@ class IconeTray(QSystemTrayIcon):
         self._sep_maj.setVisible(maj)
         self._action_maj.setVisible(maj)
         self._action_maj.setText(libelle_maj(self._maj_version) if maj else "")
+        self._actualiser_ligne_file()
         # L'action principale de l'état, en gras (maquette : Démarrer / Arrêter).
         self._menu.setDefaultAction(self._action_arreter if en_reunion else self._action_demarrer)
         if en_reunion:
@@ -502,7 +536,6 @@ class IconeTray(QSystemTrayIcon):
         md = self._md_en_cours
         if md is None:
             return "Réunion en cours"
-        from pathlib import Path
 
         from debrief_meet.core.fichiers import (
             date_heure_reunion, resoudre_chemin_reunion, titre_reunion)
@@ -524,6 +557,27 @@ class IconeTray(QSystemTrayIcon):
     def _sur_ouverture_menu(self) -> None:
         self._titre_cache = None        # le titre a pu être modifié depuis
         self._actualiser_en_tete()
+        self._actualiser_ligne_file()
+
+    def _actualiser_ligne_file(self) -> None:
+        """Où en est la file, au repos seulement : pendant une réunion, l'en-tête du
+        menu est celui de l'enregistrement."""
+        texte = "" if self._machine.est_actif else self._texte_file()
+        self._action_file.setText(texte.replace("&", "&&"))      # « & » = mnémonique
+        self._action_file.setVisible(bool(texte))
+        self._sep_file.setVisible(bool(texte))
+
+    def _texte_file(self) -> str:
+        if self._file is None:
+            return ""
+        courant, pause = self._file.en_cours(), self._file.pause()
+        n = len(self._file.en_attente())
+        if courant is not None:
+            return textes_file.ligne_menu(
+                textes_file.titre_en_cours(courant, _titre_reunion(courant.md)), n)
+        if pause is not None and n:
+            return textes_file.ligne_menu(textes_file.titre_pause(pause.erreur.categorie), n)
+        return textes_file.nombre_en_attente(n) if n else ""
 
     def definir_reunion_en_cours(self, fichier: object) -> None:
         """Le `transcription.md` de la réunion qui démarre (relayé par
@@ -537,10 +591,10 @@ class IconeTray(QSystemTrayIcon):
         self._afficher_fenetre_principale()
 
     def quitter(self) -> None:
-        """« Quitter » du menu. Pendant un enregistrement, on demande d'abord (docs/54
-        §4.9) — garde partagée avec « Redémarrer maintenant » des Préférences
+        """« Quitter » du menu. Pendant un enregistrement ou si des traitements
+        attendent, on demande d'abord — garde partagée avec « Redémarrer maintenant »
         (`ui/sortie.py`)."""
-        if confirmer_sortie(self._machine, self._fenetre_principale):
+        if self._fenetre_principale.confirmer_sortie():
             QApplication.quit()
 
     def _afficher_fenetre_principale(self) -> None:
@@ -584,8 +638,9 @@ class IconeTray(QSystemTrayIcon):
             return
         if self._machine.est_actif:
             return
-        from pathlib import Path
         chemin = Path(str(md))
+        if self._dit_par_la_file(chemin):
+            return
         montre = getattr(self._fenetre_principale, "montre_reunion", None)
         if montre is not None and montre(chemin):
             return
@@ -604,6 +659,64 @@ class IconeTray(QSystemTrayIcon):
             EtatVisuel.ERREUR if echec else EtatVisuel.TERMINE, 8000, derniere,
             texte_natif=titre_md if duree is None else f"{titre_md} · {formater_duree(duree)}",
             boutons=boutons)
+
+    # ── File de traitements (ticket #20) ────────────────────────────────────────
+
+    def _dit_par_la_file(self, md: Path) -> bool:
+        """Étape intermédiaire, pause, ou réunion d'un lot : pas de notification à elle."""
+        from debrief_meet.core.fichiers import identite_reunion
+        fin = self._file.derniere_fin() if self._file is not None else None
+        return (fin is not None and fin.identite == identite_reunion(md)
+                and (not fin.finale or fin.lot > 1))
+
+    @Slot(object)
+    def _sur_file_terminee(self, bilan: Bilan) -> None:
+        fin = self._file.derniere_fin()
+        if bilan.total == 1 and (fin is None or fin.lot == 1):
+            return                       # une seule réunion : sa notification habituelle
+        if self._machine.est_actif:
+            deja = self._bilan_en_attente
+            self._bilan_en_attente = bilan if deja is None else Bilan(
+                deja.total + bilan.total, deja.echecs + bilan.echecs)
+            return
+        self._notifier_bilan(bilan)
+
+    def _notifier_bilan(self, bilan: Bilan) -> None:
+        if not self._config.get("notifications"):
+            return
+        texte = textes_file.texte_bilan(bilan.total, [_titre_reunion(md) for md in bilan.echecs])
+        derniere = (("ouvrir", bilan.echecs[0], time.time() + 3600) if bilan.echecs
+                    else ("fenetre", None, 0.0))
+        self._publier(
+            "File terminée", f"{texte} Cliquez pour ouvrir.",
+            EtatVisuel.ERREUR if bilan.echecs else EtatVisuel.TERMINE, 8000, derniere,
+            texte_natif=texte,
+            boutons=((ACTION_VOIR_ECHEC, lambda: self._executer_clic(derniere)),)
+            if bilan.echecs else ())
+
+    @Slot(object)
+    def _sur_file_en_pause(self, _erreur: object) -> None:
+        if self._machine.est_actif:
+            self._pause_en_attente = True
+            return
+        self._notifier_pause()
+
+    def _notifier_pause(self) -> None:
+        pause = self._file.pause()
+        if pause is None or not self._config.get("notifications"):
+            return                       # reprise entre-temps
+        categorie = pause.erreur.categorie
+        texte = textes_file.texte_notification_pause(categorie, len(self._file.en_attente()))
+        geste = textes_file.PAUSES[categorie].geste
+        cle = geste[1] if geste else textes_file.REPRENDRE
+        self._publier(
+            "File en pause", f"{texte} Cliquez pour ouvrir.", EtatVisuel.ERREUR, 12000,
+            ("fenetre", None, 0.0), texte_natif=texte,
+            boutons=((ACTIONS_PAUSE[cle], lambda: self._agir_sur_la_file(cle)),))
+
+    def _agir_sur_la_file(self, cle: str) -> None:
+        self._afficher_fenetre_principale()
+        self._fenetre_principale.agir_sur_la_file(cle)
 
     # ── Notifications micro (robustesse hot-plug, docs/25) ──────────────────────
 
@@ -672,7 +785,6 @@ class IconeTray(QSystemTrayIcon):
         self._evenement_pre_associe = None
         if evt is None:
             return
-        from pathlib import Path
 
         from debrief_meet.core.bluemind.association import associer_evenement
         from debrief_meet.core.fichiers import renommer_dossier_reunion
@@ -753,7 +865,7 @@ class IconeTray(QSystemTrayIcon):
             if type_notif == "reunion" and time.time() <= expire:
                 self._demarrer_reunion_pre_associee(payload)
                 return
-            if type_notif == "maj":
+            if type_notif in ("maj", "fenetre"):
                 self._afficher_fenetre_principale()
                 return
             if type_notif == "ouvrir":

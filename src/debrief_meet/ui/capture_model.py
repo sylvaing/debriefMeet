@@ -102,6 +102,8 @@ class _LigneReunion:
     associe: bool = False    # `bluemind.json` présent (filtre « Non associées »)
     groupe: str = ""
     type_job: str | None = None  # job a posteriori sur CETTE réunion (posé par le modèle)
+    rang_file: int | None = None  # place dans la file d'attente (1 = la prochaine)
+    en_pause: bool = False        # en tête d'une file arrêtée
     echec: object | None = None  # échec non résolu (`actions_reunion.EchecReunion`), posé par le modèle
 
 
@@ -179,6 +181,8 @@ class CaptureModel(QAbstractTableModel):
         # Échecs non résolus, par identité de réunion (préfixe horodaté : survit au
         # renommage). Mémoire de SESSION seulement (docs/54 §8, décision à revoir).
         self._echecs: dict[str, object] = {}
+        self._rangs: dict[str, int] = {}
+        self._file_en_pause = False
         self._aujourdhui: date | None = None    # None → date du jour (injectable : rendus)
 
     # ── API Qt ───────────────────────────────────────────────────────────────
@@ -268,6 +272,9 @@ class CaptureModel(QAbstractTableModel):
     def _completer(self, ligne: _LigneReunion) -> _LigneReunion:
         """Pose sur la ligne ce qui ne vient pas du disque : job en cours et échec."""
         ligne.type_job = self._type_job_de(ligne)
+        ligne.rang_file = (None if ligne.en_cours
+                           else self._rangs.get(identite_reunion(ligne.chemin)))
+        ligne.en_pause = self._file_en_pause and ligne.rang_file == 1
         ligne.echec = None if ligne.en_cours else self._echecs.get(identite_reunion(ligne.chemin))
         return ligne
 
@@ -363,6 +370,12 @@ class CaptureModel(QAbstractTableModel):
         self._job_chemin = chemin
         self._job_type = type_job
 
+    def definir_file(self, rangs: dict[str, int], en_pause: bool) -> None:
+        """Rang de chaque réunion qui attend, par identité horodatée. Comme
+        `definir_job_en_cours` : ne recharge pas, `ReunionView.recharger` l'appelle."""
+        self._rangs = dict(rangs)
+        self._file_en_pause = en_pause
+
     def definir_echec(self, chemin: Path, echec: object | None) -> None:
         """Mémorise (ou efface, `None`) l'échec du dernier traitement de la réunion.
         Effacé par un succès ou un nouveau lancement (`ReunionView`). Ne recharge pas :
@@ -396,6 +409,10 @@ def etat_affiche_ligne(ligne: _LigneReunion) -> HistoryState:
     façon, mais la pastille ne doit jamais dire « Échec » pendant qu'on réessaie."""
     if ligne.type_job:
         return _ETATS_JOB.get(ligne.type_job, ligne.etat)
+    if ligne.rang_file is not None:
+        # Prime sur l'échec précédent, gardé en mémoire : retirée de la file sans avoir
+        # été retentée, la réunion le montre à nouveau.
+        return HistoryState.EN_PAUSE if ligne.en_pause else HistoryState.EN_ATTENTE
     if ligne.echec is not None:
         return HistoryState.ECHEC
     return ligne.etat

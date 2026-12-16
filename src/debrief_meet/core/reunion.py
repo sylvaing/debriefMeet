@@ -4,7 +4,7 @@ import logging
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 
@@ -98,6 +98,11 @@ class OrchestrateurReunion(QObject):
     # positif, alors qu'une tranche muette est banale (personne ne parle).
     micro_muet = Signal(str)
     reunion_demarree = Signal(object)  # Path du .md créé (docs/40 §8 — démarrage pré-associé)
+    # File de traitements (ticket #19) : la transcription en direct, voulue par
+    # l'utilisateur, cède le moteur à celles qui tournent ou attendent déjà ; la réunion,
+    # enregistrée en audio seul, est à transcrire à l'arrêt.
+    direct_cede = Signal()
+    a_transcrire = Signal(object)      # Path du .md
 
     def __init__(
         self,
@@ -124,6 +129,9 @@ class OrchestrateurReunion(QObject):
         self._enregistreur: "EnregistreurAudioReunion | None" = None
         self._actif = False
         self._transcription_live = True
+        self._moteur_demande: Callable[[], bool] = lambda: False
+        self._direct_cede = False
+        self._moteur_pris = False
         self._debut: datetime | None = None
         self._ecrivain: EcrivainReunion | None = None
         self._avec_systeme = False
@@ -189,6 +197,15 @@ class OrchestrateurReunion(QObject):
         (docs/43 §5.2/§6.3)."""
         self._evenement_pre_associe = evt
 
+    def definir_moteur_demande(self, predicat: Callable[[], bool]) -> None:
+        """`predicat` : des traitements locaux tournent-ils ou attendent-ils ?"""
+        self._moteur_demande = predicat
+
+    def moteur_pris(self) -> bool:
+        """Une réunion transcrite en direct occupe le moteur, dernière tranche comprise
+        (elle se transcrit après l'arrêt)."""
+        return self._moteur_pris
+
     def _demarrer(self) -> None:
         self._actif = True
         # Retour visuel immédiat (tray rouge) : la suite bloque le thread UI pendant
@@ -206,9 +223,14 @@ class OrchestrateurReunion(QObject):
         # C'est le SEUL site à gater : `_transcription_live` pilote ensuite la rétention
         # forcée, le placeholder du .md, le routage du tick et le chemin d'arrêt
         # court-circuité.
-        self._transcription_live = (
-            mode_transcription.avec_transcription_locale()
-            and bool(self._config.get("transcription_live")))
+        en_direct = (mode_transcription.avec_transcription_locale()
+                     and bool(self._config.get("transcription_live")))
+        self._direct_cede = en_direct and self._moteur_demande()
+        self._transcription_live = self._moteur_pris = en_direct and not self._direct_cede
+        if self._direct_cede:
+            logger.info("Transcription en direct cédée à la file de traitements — "
+                        "réunion enregistrée en audio seul")
+            self.direct_cede.emit()
         self._debut = datetime.now()
         self._avec_micro = False
         self._avec_systeme = False
@@ -293,6 +315,7 @@ class OrchestrateurReunion(QObject):
         démarré — on les arrête pour ne rien laisser tourner (micro/système/AEC ouverts
         sans timer pour les drainer), puis on ramène la machine à états sur IDLE."""
         self._timer.stop()
+        self._moteur_pris = self._direct_cede = False
         if self._avec_micro:
             try:
                 self._micro.arreter()
@@ -352,6 +375,8 @@ class OrchestrateurReunion(QObject):
                 self._enregistreur = None
             self._avertir_si_micro_muet()
             self.etat_visuel_change.emit(EtatVisuel.REPOS)
+            if self._direct_cede and self._ecrivain is not None:
+                self.a_transcrire.emit(self._ecrivain.chemin)
             return
 
         self.etat_visuel_change.emit(EtatVisuel.TRANSCRIPTION)
@@ -494,8 +519,11 @@ class OrchestrateurReunion(QObject):
         else:
             worker.erreur.connect(self._sur_erreur_tranche)
 
-        thread.finished.connect(worker.deleteLater)
-        # NB : on ne deleteLater() pas le thread — `self._thread` est relu ensuite
+        # PAS de `thread.finished.connect(worker.deleteLater)` : le worker serait détruit
+        # DANS son thread, qui attend le GIL en tenant un verrou interne de Qt ; si l'UI
+        # se redessine au même instant (la fin d'une tranche relance la file), elle attend
+        # ce verrou en tenant le GIL → app figée. Mesuré le 2026-12-16. La référence,
+        # remplacée à la tranche suivante, suffit. Le thread, lui, est relu ensuite
         # (terminer(), garde de sérialisation) ; il est parenté à l'orchestrateur.
         self._worker = worker
         self._thread = thread
@@ -518,6 +546,7 @@ class OrchestrateurReunion(QObject):
     @Slot(object, object, float)
     def _sur_finale(self, res_micro: object, res_participants: object,
                     offset_s: float = 0.0) -> None:
+        self._moteur_pris = False
         self.etat_visuel_change.emit(EtatVisuel.TERMINE)
         QTimer.singleShot(
             self._delai_termine_ms,
@@ -526,6 +555,7 @@ class OrchestrateurReunion(QObject):
 
     @Slot(str)
     def _sur_finale_erreur(self, msg: str) -> None:
+        self._moteur_pris = False
         logger.error("Erreur tranche finale réunion : %s", msg)
         self.etat_visuel_change.emit(EtatVisuel.TERMINE)
         QTimer.singleShot(

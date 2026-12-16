@@ -39,6 +39,7 @@ class FauxGestionnaire(QObject):
     demarre = Signal(object)
     termine = Signal(object, object)
     echoue = Signal(object, str)
+    libre = Signal()
 
     def __init__(self, dispo=True, job=None, type_job="diarization", diar_prete=True):
         super().__init__()
@@ -93,6 +94,7 @@ class FauxGestionnaireCRMistral(QObject):
     demarre = Signal(object)
     termine = Signal(object, object)
     echoue = Signal(object, str)
+    libre = Signal()
     transcription_terminee = Signal(object, object)
     transcription_echouee = Signal(object, str)
 
@@ -1003,23 +1005,16 @@ def test_raccourci_sans_selection_avertit_et_ne_lance_rien(qapp, machine, tmp_pa
     assert any("sélectionnez" in d.lower() for d in avertis)
 
 
-def test_raccourci_refuse_explicitement_plusieurs_reunions(qapp, machine, tmp_path, monkeypatch):
-    """Refus explicite (choix produit) : un seul job Mistral tourne à la fois et il
-    n'y a pas de file — deviner laquelle des lignes part serait pire que ne rien faire."""
+def test_raccourci_sur_plusieurs_reunions_les_met_toutes_en_file(qapp, machine, tmp_path):
     _reunion_en_attente(tmp_path, nom="2026-03-03_09-00-00")
     _reunion_en_attente(tmp_path, nom="2026-03-04_09-00-00")
     vue, g, _ = _vue_transcription(tmp_path, machine)
-    assert vue._modele.rowCount() >= 2
     _selectionner(vue, 0, 1)
-    assert len(vue._chemins_selectionnes()) == 2
-    avertis = []
-    monkeypatch.setattr(rv_module.dialogues, "avertir",
-                        lambda *_a, **k: avertis.append(k.get("description", "")))
 
     _raccourci_transcrire(vue).activated.emit()
 
-    assert g.transcriptions == []
-    assert any("une réunion à la fois" in d.lower() for d in avertis)
+    assert [c.parent.name for c in g.transcriptions] == ["2026-03-03_09-00-00"]
+    assert [e.md.parent.name for e in vue.file.en_attente()] == ["2026-03-04_09-00-00"]
 
 
 def test_transcription_distante_sans_audio_avertit(qapp, machine, tmp_path, monkeypatch):
@@ -1254,7 +1249,7 @@ def test_transcrit_clic_principal_genere_le_cr_avec_le_prompt_actif(qapp, machin
     _selectionner_md(vue, md)
     vue._panneau.principale.bouton.click()
     assert g.lances == [md]
-    assert g.prompts == [None]                       # None → prompt actif (pipeline)
+    assert g.prompts == [cfg.get("prompts")[0]["contenu"]]    # actif, figé à l'ajout
 
 
 def test_fleche_generer_lance_avec_le_prompt_choisi_sans_changer_le_prompt_actif(
@@ -1369,14 +1364,13 @@ def test_cr_en_cours_indicateur_a_la_place_du_bouton(qapp, machine, tmp_path):
     assert vue._panneau.onglet() == ONGLET_CR
 
 
-def test_un_job_ailleurs_rend_l_action_principale_inactive(qapp, machine, tmp_path):
+def test_un_job_ailleurs_laisse_l_action_principale_active(qapp, machine, tmp_path):
     md = _reunion_avec_audio(tmp_path, nom="2026-01-02_11-00-00")
     autre = tmp_path / "2026-01-01_10-00-00" / "transcription.md"
     vue = ReunionView(_config(tmp_path), machine, gestionnaire=FauxGestionnaire(job=autre),
                       gestionnaire_cr_mistral=FauxGestionnaireCRMistral())
-    principale = _barre(vue, md).principale
-    assert principale.actif is False
-    assert "cours" in principale.tooltip.lower()
+    assert _barre(vue, md).principale.actif
+    assert _barre(vue, md).note == "Passera en 1ʳᵉ position dans la file"
 
 
 # ── Copier le CR / la transcription (clics + toasts) ─────────────────────────────

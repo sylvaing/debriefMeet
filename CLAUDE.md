@@ -114,6 +114,37 @@ unifié contient toute la pile). Les tests, eux, sont déterministes quel que so
 l'env : autouse global « local » dans `tests/conftest.py`, fixtures
 `mode_local`/`mode_distant`.
 
+## File de traitements (tickets GitHub #15 à #20)
+
+Transcriptions, locuteurs et CR passent par **une seule file**, un traitement à la fois,
+dans l'ordre d'ajout. **Implémentée sur `feat/file-traitements` (2026-12-16), non validée
+manuellement** (#21). Suite en clone partiel : **2416 passed**, 31 skipped, 2 échecs
+d'environnement habituels (helper Swift, audio canonique).
+
+- `core/file_traitements.py` : les règles, sans Qt. Un élément = une réunion (identité
+  horodatée) et ses étapes ; un échec propre à la réunion laisse la file continuer, une
+  panne générale (clé, paiement, modèle, réseau, saturation répétée) la met en pause.
+- `ui/gestionnaire_file.py` : l'exécution. **Seul module autorisé à appeler `lancer*()`**
+  (test statique). `textes_file.py` porte les textes, `bandeau_file.py` et
+  `lot_selection.py` l'écran.
+
+Pièges :
+
+1. **Enchaîner sur `libre`, jamais sur `termine`/`echoue`** : à la fin du job son
+   `QThread` vit encore. `libre` part de `QThread.finished`. Testé avec de vrais threads.
+2. **La file se construit avant la fenêtre, le tray et l'arbitre** : ils lisent
+   `derniere_fin()` dans leurs propres handlers de fin de job.
+3. `file.abandonner()` est branché sur `aboutToQuit` **avant** les `terminer()` des
+   gestionnaires, sinon la fin du job attendu relance le suivant pendant la fermeture.
+4. Mode local : un CR sans texte = deux étapes, Whisper puis Mistral. L'audio ne part
+   jamais chez Voxtral sans que le réglage le demande (ou faute de moteur local).
+5. Moteur local partagé avec la transcription en direct, au premier arrivé
+   (`OrchestrateurReunion.moteur_pris` / `definir_moteur_demande`) : la dernière tranche
+   l'occupe encore **après** l'arrêt de l'enregistrement.
+6. **Jamais `thread.finished.connect(worker.deleteLater)`** sur un worker de traitement ou
+   de tranche : détruit dans son thread pendant que l'UI se redessine, il fige l'app (GIL
+   contre verrou interne de Qt, pile relevée le 2026-12-16 dans `core/reunion.py`).
+
 ## Commandes essentielles
 
 ```bash
@@ -830,7 +861,7 @@ Machines cibles Windows : Bastien (AMD Ryzen 5 PRO 5675U + iGPU Radeon), Alix (I
 | Diarization Voxtral V2 en mode distant — **piste mesurée** (spike du 2026-10-23, §6 : `diarize=true` ⇒ `speaker_id` par segment, compatible `context_bias` ; `voxtral-mini-latest` = déjà la V2 ; net en réunion physique, à confirmer en visio ; étiquettes propres à chaque requête ⇒ incompatible en l'état avec le repli découpage) | `docs/47` |
 | **Notifications natives à boutons — macOS `UNUserNotificationCenter` (pyobjc), repli `showMessage` ailleurs ; mesures de faisabilité par OS, permissions, packaging ; reste la validation manuelle sur bundle signé (§9)** | `docs/55` |
 | **Import d'un fichier audio comme réunion** — non implémenté, spec dans le ticket GitHub #22 et ses sous-tickets (jalon 3), après la file de traitements | `docs/56` (renvoi) |
-| **File de traitements** — non implémentée, spec dans le ticket GitHub #15 et ses sous-tickets (jalon 2), après la fusion de docs/54 | `docs/57` (renvoi) |
+| **File de traitements** — implémentée (non validée manuellement), cf. § dédié ; spec dans le ticket GitHub #15 et ses sous-tickets | `docs/57` (renvoi) |
 | **CI GitHub Actions — builds Windows (.exe), Linux (.deb) et macOS (.dmg, sur tag ou `-f macos=true`, identité de signature via secrets) au tag `v*` ou à la demande (`gh workflow run build.yml`), Release GitHub automatique ; `make dmg` local inchangé** | `docs/52` |
 | **Mise à jour automatique — ✅ release officielle `v0.4.0` publiée le 2026-10-23 ; une rc porte son propre numéro (`vX.Y.Z-rcN` ⇔ `X.Y.ZrcN`, §4) — manifeste signé ed25519 sur la Release, vérification quotidienne, badge + tray, handoff installeur Windows/macOS après `app.exec()`, Linux manuel ; pièges : `follow_redirects` httpx, clé par défaut liée à la définition, zombie vs `kill -0`** | `docs/53` |
 | **Refonte de l'interface — 🔄 implémentée le 2026-11-28 sur `docs/refonte-interface`, à valider manuellement** (maquette interactive de 22 écrans). Dictée et Journal supprimés (mode local conservé, migration config v7), écran unique liste + panneau de détail sans aucun bouton sur les lignes, une action principale par état, menu ⋯ réduit, Préférences 10 → 5 sections, erreurs dans le panneau, pastilles sur l'icône de tray, assistant BlueMind nouveau ; style actuel conservé (variantes BlueMind et « moderne » écartées), pas de mode sombre. Découpage en 9 chantiers (§7), points ouverts §8 | `docs/54` |

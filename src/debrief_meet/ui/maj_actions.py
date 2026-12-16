@@ -216,6 +216,9 @@ class ControleurMaj(QObject):
             # On ne ferme jamais l'app sous un travail (docs/53 §5.3).
             self._noter(NOTE_OCCUPE_REDEMARRER)
             return "occupe"
+        # Une file en pause n'occupe rien, mais le redémarrage l'abandonnerait.
+        if not self._fenetre.confirmer_sortie():
+            return "annule"
         mise_a_jour.demander(fichier, relancer=True)
         logger.info("Mise à jour %s : redémarrage demandé", self.version)
         self.popover.fermer()

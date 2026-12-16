@@ -314,6 +314,12 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     from debrief_meet.ui.generateur_cr_mistral import GestionnaireCRMistral
     gestionnaire_cr_mistral = GestionnaireCRMistral(config)
 
+    # File de traitements (ticket #15) — seule à lancer des jobs sur les deux
+    # gestionnaires. Construite, donc branchée, avant la fenêtre, le tray et l'arbitre,
+    # qui lisent son état dans leurs propres handlers de fin de job.
+    from debrief_meet.ui.gestionnaire_file import GestionnaireFile
+    file = GestionnaireFile(config, gestionnaire_diar, gestionnaire_cr_mistral)
+
     # Interco BlueMind (docs/40) — no-op tant que non configurée (URL vide, §1.1).
     from debrief_meet.core.bluemind.sync import SynchroCalendrier
     synchro_bluemind = SynchroCalendrier(config)
@@ -356,9 +362,8 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     from debrief_meet.core.verificateur_maj import VerificateurMaj
 
     def _travail_en_cours() -> bool:
-        return (machine.est_actif
-                or gestionnaire_diar.job_en_cours() is not None
-                or gestionnaire_cr_mistral.job_en_cours() is not None)
+        # Une file en pause ne compte pas : elle peut attendre des jours.
+        return machine.est_actif or file.avance()
 
     verificateur_maj = VerificateurMaj(config, est_occupe=_travail_en_cours, parent=app)
 
@@ -374,13 +379,13 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
         # resync et **attend** sa fin avant de proposer une association (docs/42).
         bluemind_synchro=synchro_bluemind,
         gestionnaire_cr_mistral=gestionnaire_cr_mistral,
-        verificateur_maj=verificateur_maj)
+        verificateur_maj=verificateur_maj, file=file)
 
     # Tray
     tray = IconeTray(machine, config, fenetre_principale=fenetre, gestionnaire=gestionnaire_diar,
                      orch_reunion=orch_reunion, gestionnaire_cr_mistral=gestionnaire_cr_mistral,
                      notifications=adaptateurs.notifications,
-                     lire_barre_sombre=adaptateurs.lire_barre_sombre)
+                     lire_barre_sombre=adaptateurs.lire_barre_sombre, file=file)
     tray.show()
 
     # F3 (suite) — notification + démarrage pré-associé en un clic (§8).
@@ -392,6 +397,7 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     # Vu-mètres du panneau d'enregistrement (docs/54 §4.5) : lus par un QTimer de l'UI,
     # jamais par la capture — cf. `core/niveaux.py`.
     fenetre.definir_source_niveaux(orch_reunion.niveaux)
+    fenetre.relier_enregistrement(orch_reunion)
 
     # Badge + popover de la barre, notification et entrée du tray (docs/53 §3,
     # docs/54 §4.13) ; première vérification 30 s après le démarrage, puis toutes les 24 h.
@@ -413,6 +419,7 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     fenetre.reunions_listees.connect(arbitre_etat.reconcilier)
     arbitre_etat.etat_change.connect(tray.definir_etat_visuel)
     arbitre_etat.etat_change.connect(fenetre.definir_etat_visuel)
+    arbitre_etat.suivre_file(file)
     arbitre_etat.suivre_gestionnaire(gestionnaire_diar, "jobs_locaux")
     arbitre_etat.suivre_gestionnaire(gestionnaire_cr_mistral, "cr_mistral")
 
@@ -436,6 +443,7 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     #    pendant que les orchestrateurs se terminent)
     # 1. arrêter les orchestrateurs (attend les QThread en cours → libère les workers MLX)
     # 2. puis terminer le moteur (tue les sous-processus Metal seulement quand ils sont libres)
+    app.aboutToQuit.connect(file.abandonner)   # avant les `terminer()` des gestionnaires
     app.aboutToQuit.connect(adaptateurs.raccourcis.desactiver_tous)
     app.aboutToQuit.connect(orch_reunion.terminer)
     app.aboutToQuit.connect(gestionnaire_diar.terminer)  # attend le job avant de tuer le moteur
