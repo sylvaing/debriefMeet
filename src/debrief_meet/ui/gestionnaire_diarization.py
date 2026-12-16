@@ -93,6 +93,7 @@ class GestionnaireDiarization(QObject):
     demarre = Signal(object)            # chemin_md (Path)
     termine = Signal(object, object)    # chemin_md, sortie (Path)
     echoue = Signal(object, str)        # chemin_md, message
+    libre = Signal()    # thread du job réellement terminé : un autre peut démarrer
 
     def __init__(self, moteur_transcription: MoteurTranscription | None,
                  config: "Config", parent: QObject | None = None) -> None:
@@ -163,6 +164,7 @@ class GestionnaireDiarization(QObject):
         worker.erreur.connect(self._sur_erreur)
         worker.terminee.connect(thread.quit)
         worker.erreur.connect(thread.quit)
+        thread.finished.connect(self._sur_thread_fini)
         # PAS de `thread.finished.connect(worker.deleteLater)` ici : le deferred delete
         # serait traité DANS le thread mourant (connexion directe — le worker y vit),
         # et cette destruction native concurrente au thread principal provoque une
@@ -216,6 +218,16 @@ class GestionnaireDiarization(QObject):
         self._derniere_erreur = erreur
         logger.error("Job %s échoué (%s) : %s", type_job, md, message)
         self.echoue.emit(md, message)
+
+    @Slot()
+    def _sur_thread_fini(self) -> None:
+        """Seul déclencheur du job suivant. `termine`/`echoue` partent AVANT la fin du
+        thread : lancer depuis eux remplacerait `_thread`/`_worker` sous un QThread
+        encore vivant (docs/26). `finished` lui-même précède de peu la fin réelle,
+        d'où le `wait()`, immédiat."""
+        if self._thread is not None:
+            self._thread.wait()
+        self.libre.emit()
 
     def terminer(self) -> None:
         """Attend la fin du job courant (appelé par aboutToQuit, avant l'arrêt moteur)."""

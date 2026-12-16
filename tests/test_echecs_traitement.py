@@ -26,6 +26,7 @@ from debrief_meet.core.mistral.client import (
     ErreurModeleIndisponibleMistral,
     ErreurPaiementMistral,
     ErreurQuotaMistral,
+    ErreurReseauMistral,
     ErreurServeurMistral,
 )
 from debrief_meet.core.mistral.pipeline import ErreurAucunAudioMistral
@@ -95,9 +96,10 @@ def _texte_bandeau(vue) -> str:
     (ErreurAuthMistral("Authentification refusée (401)"), Categorie.CLE),
     (ErreurAucunAudioMistral("aucune piste exploitable"), Categorie.AUCUN_AUDIO),
     (ErreurAucunAudio("rien"), Categorie.AUCUN_AUDIO),
-    # Plafond nul : « réessayez dans quelques minutes » serait faux → générique.
-    (ErreurModeleIndisponibleMistral("plafond 0"), Categorie.AUTRE),
-    (ErreurServeurMistral("Erreur serveur (500)"), Categorie.AUTRE),
+    # Plafond nul : surtout pas un quota, « réessayez dans quelques minutes » serait faux.
+    (ErreurModeleIndisponibleMistral("plafond 0"), Categorie.MODELE),
+    (ErreurReseauMistral("délai dépassé"), Categorie.RESEAU),
+    (ErreurServeurMistral("Erreur serveur (500)"), Categorie.SERVEUR),
     (TypeError("unsupported operand"), Categorie.AUTRE),
 ])
 def test_classement_par_type(exc, categorie):

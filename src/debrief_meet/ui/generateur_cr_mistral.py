@@ -99,6 +99,7 @@ class GestionnaireCRMistral(QObject):
     # existantes restent intactes.
     transcription_terminee = Signal(object, object)   # chemin_md, transcription.md
     transcription_echouee = Signal(object, str)       # chemin_md, message
+    libre = Signal()    # thread du job réellement terminé : un autre peut démarrer
 
     def __init__(self, config: "Config", parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -156,6 +157,7 @@ class GestionnaireCRMistral(QObject):
         worker.erreur.connect(self._sur_erreur)
         worker.terminee.connect(thread.quit)
         worker.erreur.connect(thread.quit)
+        thread.finished.connect(self._sur_thread_fini)
         # PAS de `thread.finished.connect(worker.deleteLater)` ici : même précaution
         # que `gestionnaire_diarization.py` (access violation Windows évitée en gardant
         # les références Python, remplacées au job suivant plutôt que deleteLater
@@ -208,6 +210,16 @@ class GestionnaireCRMistral(QObject):
             return
         logger.error("CR Mistral échoué (%s) : %s", md, message)
         self.echoue.emit(md, message)
+
+    @Slot()
+    def _sur_thread_fini(self) -> None:
+        """Seul déclencheur du job suivant. `termine`/`echoue` partent AVANT la fin du
+        thread : lancer depuis eux remplacerait `_thread`/`_worker` sous un QThread
+        encore vivant (docs/26). `finished` lui-même précède de peu la fin réelle,
+        d'où le `wait()`, immédiat."""
+        if self._thread is not None:
+            self._thread.wait()
+        self.libre.emit()
 
     def terminer(self) -> None:
         """Attend la fin du job courant (appelé par aboutToQuit)."""

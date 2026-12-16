@@ -30,6 +30,9 @@ class Categorie(str, Enum):
     QUOTA = "quota"              # 429 Mistral (saturation / quota), après repli
     PAIEMENT = "paiement"        # 402 Mistral
     CLE = "cle"                  # 401/403 Mistral : clé refusée
+    MODELE = "modele"            # 429 à plafond nul : le modèle n'est pas servi
+    RESEAU = "reseau"            # Mistral injoignable
+    SERVEUR = "serveur"          # 5xx Mistral
     AUCUN_AUDIO = "aucun_audio"  # rien d'exploitable à transcrire
     AUTRE = "autre"              # tout le reste : message brut, Réessayer
 
@@ -64,18 +67,26 @@ def _categorie(exc: BaseException) -> Categorie:
     try:
         from debrief_meet.core.mistral.client import (
             ErreurAuthMistral,
+            ErreurModeleIndisponibleMistral,
             ErreurPaiementMistral,
             ErreurQuotaMistral,
+            ErreurReseauMistral,
+            ErreurServeurMistral,
         )
     except ImportError:  # pragma: no cover — httpx absent : aucune erreur Mistral possible
         return Categorie.AUTRE
-    # `ErreurModeleIndisponibleMistral` (429 à plafond nul) n'est volontairement PAS
-    # un quota : « réessayez dans quelques minutes » serait faux, son message dit déjà
-    # quoi faire (choisir un autre modèle) — il tombe dans le cas générique.
+    # `ErreurModeleIndisponibleMistral` (429 à plafond nul) n'est PAS un quota :
+    # « réessayez dans quelques minutes » serait faux, il faut changer de modèle.
     if isinstance(exc, ErreurQuotaMistral):
         return Categorie.QUOTA
     if isinstance(exc, ErreurPaiementMistral):
         return Categorie.PAIEMENT
     if isinstance(exc, ErreurAuthMistral):
         return Categorie.CLE
+    if isinstance(exc, ErreurModeleIndisponibleMistral):
+        return Categorie.MODELE
+    if isinstance(exc, ErreurReseauMistral):
+        return Categorie.RESEAU
+    if isinstance(exc, ErreurServeurMistral):
+        return Categorie.SERVEUR
     return Categorie.AUTRE
