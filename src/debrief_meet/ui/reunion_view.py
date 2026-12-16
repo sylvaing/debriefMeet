@@ -229,6 +229,7 @@ class ReunionView(QWidget):
         self._modele = CaptureModel(self._dossier(), parent=self)
         self._construire_ui()
         self._cabler_gestionnaire()
+        self._direct_cede = False
         self._cabler_gestionnaire_cr_mistral()
         self.file.change.connect(self.recharger)
         self.file.refusee.connect(self._sur_traitement_refuse)
@@ -385,7 +386,15 @@ class ReunionView(QWidget):
                 associe = True
                 participants = tuple(i.nom for i in asso.invites if i.coche and i.nom)
         return DetailEnregistrement(titre=titre, debut=debut, participants=participants,
-                                    associe=associe, action_apres=self._action_apres_arret())
+                                    associe=associe, direct_cede=self._direct_cede,
+                                    action_apres="" if self._direct_cede
+                                    else self._action_apres_arret())
+
+    @Slot()
+    def sur_direct_cede(self) -> None:
+        """L'enregistrement qui démarre laisse le moteur à la file (ticket #19)."""
+        self._direct_cede = True
+        self._rafraichir_panneau()
 
     def _action_apres_arret(self) -> str:
         """Libellé de l'action principale que le panneau rendra à l'arrêt — dérivé de
@@ -616,7 +625,8 @@ class ReunionView(QWidget):
             moteur_local=(local and self._gestionnaire is not None
                           and self._gestionnaire.disponible()),
             job_ici=self._job_en_cours()[0] == ligne.chemin,
-            prochain_rang=self.file.prochain_rang(),
+            prochain_rang=self.file.prochain_rang(
+                locale=ligne.en_attente and self._transcrit_sur_place()),
             attente=self._attente_de(ligne.chemin),
             a_transcription=not ligne.en_attente,
             importee=est_importee(ligne.chemin),
@@ -1346,7 +1356,7 @@ class ReunionView(QWidget):
                 self, self._dossier(), source=source if isinstance(source, Path) else None,
                 local=self._transcrit_sur_place(), mistral_pret=self._mistral_pret,
                 configurer_mistral=self._ouvrir_assistant_mistral,
-                prochain_rang=self.file.prochain_rang())
+                prochain_rang=self.file.prochain_rang(locale=self._transcrit_sur_place()))
         finally:
             self._import_en_cours = False
         if resultat is None:
@@ -1678,6 +1688,7 @@ class ReunionView(QWidget):
 
     def _sur_mode_change_surveillance(self, mode: Mode) -> None:
         if mode is Mode.IDLE:
+            self._direct_cede = False
             # Fin d'enregistrement : la réunion redevient une ligne normale du listing.
             # Si l'utilisateur regardait le panneau d'enregistrement, il voit la réunion
             # qui vient de finir (« Générer le CR », docs/54 §4.5) — sinon on ne touche

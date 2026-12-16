@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QEvent, Signal
+from PySide6.QtCore import QEvent, Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QMainWindow,
@@ -283,6 +283,26 @@ class FenetrePrincipale(QMainWindow):
         """Relais de `OrchestrateurReunion.reunion_demarree` (docs/43 §9) — la page
         Réunion doit surveiller le sous-dossier de la réunion en cours."""
         self._reunion_view.definir_reunion_active(chemin_md)
+
+    def relier_enregistrement(self, orch) -> None:
+        """Partage du moteur local entre l'enregistrement et la file (ticket #19) :
+        le premier arrivé le garde, l'autre attend."""
+        orch.definir_moteur_demande(self.file.travail_local)
+        self.file.definir_moteur_reserve(orch.moteur_pris)
+        orch.direct_cede.connect(self._reunion_view.sur_direct_cede)
+        # Mis en queue : « Arrêter et quitter » ne doit pas lancer une transcription au
+        # moment où l'app se ferme.
+        orch.a_transcrire.connect(self._transcrire_a_l_arret, Qt.ConnectionType.QueuedConnection)
+        orch.etat_visuel_change.connect(self._sur_etat_enregistrement)
+
+    @Slot(object)
+    def _transcrire_a_l_arret(self, md) -> None:
+        self.file.transcrire([md])
+
+    @Slot(object)
+    def _sur_etat_enregistrement(self, etat: EtatVisuel) -> None:
+        if etat in (EtatVisuel.TERMINE, EtatVisuel.REPOS):
+            self.file.poursuivre()
 
     def showEvent(self, event) -> None:
         # Déclencheur de sync BlueMind « ouverture de la fenêtre » (docs/40 §5) —

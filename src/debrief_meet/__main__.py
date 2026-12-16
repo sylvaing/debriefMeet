@@ -397,6 +397,7 @@ def _demarrer_app(app, commande_initiale: str | None) -> None:
     # Vu-mètres du panneau d'enregistrement (docs/54 §4.5) : lus par un QTimer de l'UI,
     # jamais par la capture — cf. `core/niveaux.py`.
     fenetre.definir_source_niveaux(orch_reunion.niveaux)
+    fenetre.relier_enregistrement(orch_reunion)
 
     # Badge + popover de la barre, notification et entrée du tray (docs/53 §3,
     # docs/54 §4.13) ; première vérification 30 s après le démarrage, puis toutes les 24 h.

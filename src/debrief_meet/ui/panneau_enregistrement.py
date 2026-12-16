@@ -61,6 +61,10 @@ INFOBULLE_MODIFIER = "L'événement associé se change à l'arrêt de l'enregist
 #: ~12 lectures/s : assez pour un vu-mètre vivant, négligeable pour le thread UI.
 INTERVALLE_NIVEAUX_MS = 80
 
+CEDE_TITRE = "Cette réunion est enregistrée en audio seul"
+CEDE_TEXTE = ("L'ordinateur transcrit déjà d'autres réunions. Celle-ci rejoindra la file toute "
+              "seule à l'arrêt.")
+
 _MAX_PUCES = 8
 
 
@@ -72,6 +76,8 @@ class DetailEnregistrement:
     associe: bool = False
     #: Action que le panneau proposera à l'arrêt (« Générer le CR », « Transcrire »).
     action_apres: str = "Générer le CR"
+    #: Enregistrée en audio seul parce que l'ordinateur transcrit déjà d'autres réunions.
+    direct_cede: bool = False
 
 
 def rappel_sous_titre(action_apres: str) -> str:
@@ -221,6 +227,23 @@ class PanneauEnregistrement(QWidget):
         lay_b.addWidget(self.bouton_arreter, 0, Qt.AlignmentFlag.AlignVCenter)
         racine.addWidget(self.bandeau)
 
+        self.encart_cede = QFrame(self)
+        self.encart_cede.setObjectName("encartCede")
+        self.encart_cede.setStyleSheet(
+            f"QFrame#encartCede {{ background: {C.WARN_BG}; border: 1px solid {C.WARN_BORDER};"
+            f" border-radius: 10px; }}")
+        lay_c = QVBoxLayout(self.encart_cede)
+        lay_c.setContentsMargins(16, 12, 16, 12)
+        lay_c.setSpacing(2)
+        for texte, graisse in ((CEDE_TITRE, 600), (CEDE_TEXTE, 400)):
+            lab = QLabel(texte, self.encart_cede)
+            lab.setWordWrap(True)
+            lab.setStyleSheet(f"font-size: 14px; font-weight: {graisse}; color: {C.WARN_INK};"
+                              " border: none; background: transparent;")
+            lay_c.addWidget(lab)
+        self.encart_cede.hide()
+        racine.addWidget(self.encart_cede)
+
         # Vu-mètres
         grille = QGridLayout()
         grille.setHorizontalSpacing(16)
@@ -269,6 +292,7 @@ class PanneauEnregistrement(QWidget):
         self.titre.setText(detail.titre)
         self.rappel_detail.setText(rappel_sous_titre(detail.action_apres))
         self._peindre_participants(detail)
+        self.encart_cede.setVisible(detail.direct_cede)
         self.bouton_arreter.setEnabled(True)
         self.bouton_arreter.setText(f" {LIBELLE_ARRETER}")
         self._peindre_chrono()

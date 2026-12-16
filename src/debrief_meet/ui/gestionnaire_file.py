@@ -105,10 +105,11 @@ class GestionnaireFile(QObject):
         return (self._lance or self._job_actif()
                 or (bool(self._file.en_attente()) and self._file.pause is None))
 
-    def prochain_rang(self) -> int | None:
+    def prochain_rang(self, locale: bool = False) -> int | None:
         """Rang qu'aurait une réunion ajoutée maintenant ; None si elle partirait
-        tout de suite."""
-        if not self._lance and not self._job_actif() and self._file.vide():
+        tout de suite. `locale` : son traitement commencerait par cet ordinateur."""
+        if (not self._lance and not self._job_actif() and self._file.vide()
+                and not (locale and self._moteur_reserve())):
             return None
         return len(self._file.en_attente()) + 1
 
