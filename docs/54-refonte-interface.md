@@ -137,7 +137,7 @@ la liste des titres, et 3 boutons — *Supprimer l'audio (garde le texte)*,
 copier : une réunion à la fois » (pas de file de jobs, comme ⌘T aujourd'hui).
 La `BulkActionBar` disparaît.
 
-> Remplacé par **docs/57** (spécifié le 2026-12-16, non implémenté) : une file de
+> Remplacé par la file de traitements (ticket GitHub #15, non implémentée) : une file de
 > traitements permet de transcrire et de générer les CR de toute la sélection.
 
 ### 4.5 Pendant l'enregistrement
