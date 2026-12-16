@@ -13,13 +13,17 @@ import logging
 from pathlib import Path
 
 from debrief_meet.core.audio import decoder_audio_16k
+from debrief_meet.core.erreurs_traitement import ErreurAucunAudio
 from debrief_meet.core.fichiers import (
+    NOTE_IMPORT,
     _entrelaces,
+    chemin_audio_import,
     chemins_audio_reunion,
     definir_duree,
     duree_reunion,
     est_importee,
     marquer_importee,
+    paragraphes_import,
     resoudre_chemin_reunion,
 )
 from debrief_meet.platform.interfaces import MoteurTranscription, ResultatTranscription
@@ -61,6 +65,10 @@ def transcrire_reunion(chemin_md, moteur: MoteurTranscription, *,
     Chaque piste est isolée : une piste manquante ou en échec dégrade le résultat
     sans casser. Lève si AUCUNE piste n'est exploitable."""
     chemin_md = Path(chemin_md)
+    piste_import = _trouver_piste(chemin_audio_import(chemin_md))
+    if piste_import is not None:
+        corps = _transcrire_import(piste_import, moteur, langue)
+        return _enregistrer(chemin_md, [f"> {NOTE_IMPORT}"], corps)
     base_moi, base_sys = chemins_audio_reunion(chemin_md)
     piste_moi = _trouver_piste(base_moi)
     piste_sys = _trouver_piste(base_sys)
@@ -80,6 +88,29 @@ def transcrire_reunion(chemin_md, moteur: MoteurTranscription, *,
     segs_parts = [(s.debut, s.texte) for s in res_sys.segments]
     blocs = _entrelaces(res_moi.texte.strip(), res_sys.texte.strip(), segs_moi, segs_parts)
 
+    notes = ["> Transcription différée — générée depuis l'audio retenu."]
+    if piste_sys is None:
+        notes.append("> ⚠️ Audio système non disponible — transcription micro uniquement.")
+    if piste_moi is None:
+        notes.append("> ⚠️ Microphone non disponible — transcription audio système uniquement.")
+    corps = "\n\n".join(f"**{locuteur} :** {texte}" for locuteur, texte in blocs)
+    return _enregistrer(chemin_md, notes, corps)
+
+
+def _transcrire_import(piste: Path, moteur: MoteurTranscription, langue: str | None) -> str:
+    """Corps de la transcription d'une réunion importée (piste unique, sans locuteurs).
+
+    Une seule piste : son échec est l'échec du traitement, rien à dégrader. Sans un mot
+    reconnu, on le dit plutôt que d'écrire une transcription vide."""
+    res = _transcrire_piste(piste, moteur, langue)
+    corps = paragraphes_import(res.texte, [(s.debut, s.fin, s.texte) for s in res.segments])
+    if not corps:
+        raise ErreurAucunAudio("Transcription : aucun son exploitable dans le fichier importé.")
+    return corps
+
+
+def _enregistrer(chemin_md: Path, notes: list[str], corps: str) -> Path:
+    """Réécrit le `.md` d'une réunion avec sa transcription ; rend son chemin actuel."""
     # La transcription a duré des minutes : le dossier a pu être renommé entre-temps
     # (association BlueMind, édition du titre — docs/43 §6). Toutes les écritures qui
     # suivent portent sur le chemin re-résolu, sinon elles tombent dans un dossier
@@ -89,8 +120,7 @@ def transcrire_reunion(chemin_md, moteur: MoteurTranscription, *,
     # La réécriture remplace tout le fichier : on préserve la durée enregistrée en
     # fin de captation (le titre custom est conservé via `_titre`). Cf. docs/14.
     duree = duree_reunion(chemin_md)
-    _ecrire_md(chemin_md, blocs, avec_micro=piste_moi is not None,
-               avec_systeme=piste_sys is not None)
+    _ecrire_md(chemin_md, notes, corps)
     if duree is not None:
         definir_duree(chemin_md, duree)
     # …et le cartouche invités BlueMind, effacé lui aussi : il est relu du sidecar.
@@ -122,19 +152,9 @@ def _transcrire_ou_vide(piste: Path | None, moteur, langue, label: str
         return None
 
 
-def _ecrire_md(chemin: Path, blocs: list[tuple[str, str]], *,
-               avec_micro: bool, avec_systeme: bool) -> None:
+def _ecrire_md(chemin: Path, notes: list[str], corps: str) -> None:
     importee = est_importee(chemin)           # lu AVANT réécriture (le marqueur est perdu)
-    lignes = [f"# {_titre(chemin)}", "",
-              "> Transcription différée — générée depuis l'audio retenu."]
-    if not avec_systeme:
-        lignes.append("> ⚠️ Audio système non disponible — transcription micro uniquement.")
-    if not avec_micro:
-        lignes.append("> ⚠️ Microphone non disponible — transcription audio système uniquement.")
-    lignes += ["", "---", ""]
-    for locuteur, texte in blocs:
-        lignes.append(f"**{locuteur} :** {texte}")
-        lignes.append("")
+    lignes = [f"# {_titre(chemin)}", "", *notes, "", "---", "", corps, ""]
     chemin.write_text("\n".join(lignes), encoding="utf-8")
     if importee:
         marquer_importee(chemin)

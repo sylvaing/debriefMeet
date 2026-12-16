@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from debrief_meet.core.fichiers import (
+    NOTE_IMPORT,
+    chemin_audio_import,
     chemin_cr_mistral,
     chemin_locuteurs,
     chemins_audio_reunion,
@@ -31,6 +33,7 @@ from debrief_meet.core.fichiers import (
     duree_reunion,
     est_importee,
     marquer_importee,
+    paragraphes_import,
     resoudre_chemin_reunion,
     titre_reunion,
     transcription_en_attente,
@@ -53,11 +56,20 @@ logger = logging.getLogger(__name__)
 _NOTE_VOXTRAL = "> Transcription générée par Voxtral (Mistral) depuis l'audio retenu."
 
 
+# Le prompt du CR explique que « Moi » est le porteur du micro et demande d'attribuer les
+# propos. Sur un import rien ne le permet : risque d'attributions inventées (docs/46).
+_CONSIGNE_IMPORT = (
+    "Cette transcription vient d'un enregistrement unique : les locuteurs ne sont pas "
+    "identifiés. N'attribue un propos à une personne que si le texte le dit clairement ; "
+    "sinon, rapporte-le sans l'attribuer.")
+
+
 @dataclass
 class _ResultatVoxtral:
     transcript: str
-    avec_moi: bool
-    avec_systeme: bool
+    avec_moi: bool = False
+    avec_systeme: bool = False
+    importe: bool = False      # piste unique : ni « Moi » ni « Participants »
 
 
 @dataclass
@@ -167,6 +179,9 @@ def _transcrire_si_utile(client: ClientMistral, piste: Path | None, analyse,
 def _transcrire_via_voxtral(chemin_md: Path, client: ClientMistral, config: "Config",
                             context_bias: list[str]) -> _ResultatVoxtral:
     """Branche repli (§4 étapes 5-6) : transcrit les pistes retenues puis les fusionne."""
+    piste_import = _localiser_piste(chemin_audio_import(chemin_md))
+    if piste_import is not None:
+        return _transcrire_import(piste_import, client, config, context_bias)
     base_moi, base_systeme = chemins_audio_reunion(chemin_md)
     piste_moi = _localiser_piste(base_moi)
     piste_systeme = _localiser_piste(base_systeme)
@@ -178,20 +193,7 @@ def _transcrire_via_voxtral(chemin_md: Path, client: ClientMistral, config: "Con
     analyse_moi = analyser_piste(piste_moi) if piste_moi else None
     analyse_systeme = analyser_piste(piste_systeme) if piste_systeme else None
 
-    # Durée de la RÉUNION = la plus longue des pistes, jamais leur somme : les deux
-    # sont enregistrées simultanément, donc les additionner double le compte et divise
-    # par deux la limite réelle. Vécu le 2026-08-18 : une réunion de 98 min refusée
-    # comme « 197 min », et le chiffre affiché ne correspondait à rien que
-    # l'utilisatrice pouvait reconnaître.
-    duree_max = config.get("mistral_duree_max_min")
-    duree_reunion_min = max(
-        (a.duree_s / 60 for a in (analyse_moi, analyse_systeme) if a is not None), default=0.0)
-    if duree_max is not None and duree_reunion_min > duree_max:
-        raise ErreurMistral(
-            f"Réunion trop longue pour la transcription cloud "
-            f"({duree_reunion_min:.0f} min > limite {duree_max} min réglée dans "
-            "Préférences › Transcription › Réglages avancés).")
-
+    _verifier_duree((analyse_moi, analyse_systeme), config)
     langue = config.get("langue")
     modele = config.get("mistral_modele_transcription")
 
@@ -215,6 +217,39 @@ def _transcrire_via_voxtral(chemin_md: Path, client: ClientMistral, config: "Con
     )
 
 
+def _verifier_duree(analyses: tuple, config: "Config") -> None:
+    """Lève si la réunion dépasse la limite réglée, avant tout envoi."""
+    # Durée de la RÉUNION = la plus longue des pistes, jamais leur somme : les deux
+    # sont enregistrées simultanément, donc les additionner double le compte et divise
+    # par deux la limite réelle. Vécu le 2026-08-18 : une réunion de 98 min refusée
+    # comme « 197 min », et le chiffre affiché ne correspondait à rien que
+    # l'utilisatrice pouvait reconnaître.
+    duree_max = config.get("mistral_duree_max_min")
+    duree_reunion_min = max(
+        (a.duree_s / 60 for a in analyses if a is not None), default=0.0)
+    if duree_max is not None and duree_reunion_min > duree_max:
+        raise ErreurMistral(
+            f"Réunion trop longue pour la transcription cloud "
+            f"({duree_reunion_min:.0f} min > limite {duree_max} min réglée dans "
+            "Préférences › Transcription › Réglages avancés).")
+
+
+def _transcrire_import(piste: Path, client: ClientMistral, config: "Config",
+                       context_bias: list[str]) -> _ResultatVoxtral:
+    """Réunion importée (#25) : une piste où tout le monde parle, donc aucune fusion ni
+    étiquette. Compaction, découpage et limite de durée s'appliquent comme aux autres."""
+    analyse = analyser_piste(piste)
+    _verifier_duree((analyse,), config)
+    res = _transcrire_si_utile(client, piste, analyse, config.get("mistral_modele_transcription"),
+                               config.get("langue"), context_bias)
+    corps = "" if res is None else paragraphes_import(
+        res.texte, [(s.debut, s.fin, s.texte) for s in res.segments])
+    if not corps:
+        raise ErreurAucunAudioMistral(
+            "Transcription Mistral : aucun son exploitable dans le fichier importé.")
+    return _ResultatVoxtral(transcript=corps, importe=True)
+
+
 def _ecrire_transcript_local(chemin_md: Path, res: _ResultatVoxtral) -> None:
     """Réécrit le `.md` local avec la transcription Voxtral (remplace le placeholder
     « audio seul »), en mentionnant que la transcription vient de Voxtral. Préserve le
@@ -224,10 +259,10 @@ def _ecrire_transcript_local(chemin_md: Path, res: _ResultatVoxtral) -> None:
         f"Réunion — {dh.strftime('%Y-%m-%d %H:%M')}" if dh else chemin_md.parent.name)
     duree = duree_reunion(chemin_md)              # lus AVANT réécriture (les commentaires
     importee = est_importee(chemin_md)            # sont perdus)
-    lignes = [f"# {titre}", "", _NOTE_VOXTRAL]
-    if not res.avec_systeme:
+    lignes = [f"# {titre}", "", f"> {NOTE_IMPORT}" if res.importe else _NOTE_VOXTRAL]
+    if not res.avec_systeme and not res.importe:
         lignes.append("> ⚠️ Audio système non disponible — transcription micro uniquement.")
-    if not res.avec_moi:
+    if not res.avec_moi and not res.importe:
         lignes.append("> ⚠️ Microphone non disponible — transcription audio système uniquement.")
     lignes += ["", "---", "", res.transcript]
     chemin_md.write_text("\n".join(lignes).rstrip() + "\n", encoding="utf-8")
@@ -319,6 +354,8 @@ def generer_cr_reunion(chemin_md: Path, config: "Config", prompt: str | None = N
     # Bloc de corrections ajouté ici, APRÈS la résolution (ponctuel > actif > CR simple) :
     # un seul site couvre tous les chemins d'entrée (docs/46 §5.1).
     prompt = lexique.completer_prompt(prompt, config)
+    if est_importee(chemin_md):
+        prompt = lexique.inserer_consigne(prompt, _CONSIGNE_IMPORT)
     infos = _infos_evenement(chemin_md)                       # éléments d'association (§7.5)
     sujet = infos.titre or titre_reunion(chemin_md)
     forcer_voxtral = config.get("mistral_source_transcription") == "voxtral"

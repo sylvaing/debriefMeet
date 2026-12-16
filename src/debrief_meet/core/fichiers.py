@@ -94,9 +94,10 @@ def marquer_importee(md: Path) -> None:
 
 
 def pistes_audio_existantes(md: Path) -> list[Path]:
-    """Fichiers audio retenus (`.opus`/`.wav`) présents à côté du `.md` (Moi + Système)."""
+    """Fichiers audio retenus (`.opus`/`.wav`) présents à côté du `.md` (Moi + Système,
+    ou la piste unique d'une réunion importée)."""
     out: list[Path] = []
-    for base in chemins_audio_reunion(md):
+    for base in (*chemins_audio_reunion(md), chemin_audio_import(md)):
         for ext in (".opus", ".wav"):
             p = base.with_suffix(ext)
             if p.exists():
@@ -761,3 +762,45 @@ def _entrelaces(
         else:
             groupes.append([locuteur, texte])
     return [(g[0], g[1]) for g in groupes]
+
+
+# ── Transcription d'une réunion importée (#25) ─────────────────────────────────
+#
+# Une seule piste où tout le monde parle : aucun nom devant les propos. Une étiquette
+# fausse est pire que pas d'étiquette — d'où un format à part, qui ne passe jamais par
+# `_entrelaces` (« Moi » / « Participants »).
+
+NOTE_IMPORT = "Audio importé — locuteurs non identifiés."
+_PARAGRAPHE_PAUSE_S = 2.0      # seuils choisis à l'estime (#22 §10)
+_PARAGRAPHE_DUREE_S = 60.0
+
+
+def _formater_position(secondes: float) -> str:
+    """Position dans l'enregistrement : « 01:12 », « 1:02:15 » au-delà d'une heure."""
+    s = max(0, int(secondes))
+    heures, minutes, s = s // 3600, s // 60 % 60, s % 60
+    return f"{heures}:{minutes:02d}:{s:02d}" if heures else f"{minutes:02d}:{s:02d}"
+
+
+def paragraphes_import(texte: str, segments: "list[tuple[float, float, str]]") -> str:
+    """Texte d'un import en paragraphes `**[MM:SS]** …`, depuis ses segments
+    `(début, fin, texte)`.
+
+    Nouveau paragraphe à un début de segment, après une pause ou quand le paragraphe
+    devient long. Sans segments horodatés : `texte` brut, sans position — un segment
+    unique de durée nulle en est un cas, c'est ainsi que `mistral.transcription` range
+    une réponse qui n'en contient aucun."""
+    utiles = sorted(((d, f, t.strip()) for d, f, t in segments if t.strip()),
+                    key=lambda s: s[0])
+    if not utiles or (len(utiles) == 1 and utiles[0][1] <= utiles[0][0]):
+        return texte.strip()
+    paragraphes: list[tuple[float, list[str]]] = []
+    fin_precedente = 0.0
+    for debut, fin, propos in utiles:
+        if (not paragraphes or debut - fin_precedente >= _PARAGRAPHE_PAUSE_S
+                or debut - paragraphes[-1][0] >= _PARAGRAPHE_DUREE_S):
+            paragraphes.append((debut, []))
+        paragraphes[-1][1].append(propos)
+        fin_precedente = max(fin_precedente, fin)
+    return "\n\n".join(f"**[{_formater_position(debut)}]** {' '.join(propos)}"
+                       for debut, propos in paragraphes)
