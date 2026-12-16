@@ -48,6 +48,12 @@ changement de titre (édition manuelle ou association BlueMind) via
 du dossier — plus aucun artefact ne peut rester orphelin. Le **journal**
 (`AAAA-MM-JJ.md`) reste inchangé (à plat, 1 fichier/jour).
 
+**Réunion importée d'un fichier (#22)** : piste unique `import.opus` (jamais `moi` : les
+participants y sont mélangés) et commentaire `<!-- source: import -->` dans
+`transcription.md`, que tout code qui réécrit ce fichier en entier doit conserver —
+`est_importee(md)` reste ainsi vrai une fois l'audio supprimé. Sa date étant saisie à la
+minute, `horodatage_libre` avance le préfixe d'une seconde tant qu'il est pris.
+
 **Secondes obligatoires dans le nom de dossier.** La migration des réunions à plat
 d'avant docs/43 a tourné une fois sur le seul poste concerné puis son code a été
 retiré ; les dossiers qu'elle avait laissés en précision minute ont ensuite été

@@ -18,6 +18,8 @@ from debrief_meet.core.fichiers import (
     chemins_audio_reunion,
     definir_duree,
     duree_reunion,
+    est_importee,
+    marquer_importee,
     resoudre_chemin_reunion,
 )
 from debrief_meet.platform.interfaces import MoteurTranscription, ResultatTranscription
@@ -122,6 +124,7 @@ def _transcrire_ou_vide(piste: Path | None, moteur, langue, label: str
 
 def _ecrire_md(chemin: Path, blocs: list[tuple[str, str]], *,
                avec_micro: bool, avec_systeme: bool) -> None:
+    importee = est_importee(chemin)           # lu AVANT réécriture (le marqueur est perdu)
     lignes = [f"# {_titre(chemin)}", "",
               "> Transcription différée — générée depuis l'audio retenu."]
     if not avec_systeme:
@@ -133,3 +136,5 @@ def _ecrire_md(chemin: Path, blocs: list[tuple[str, str]], *,
         lignes.append(f"**{locuteur} :** {texte}")
         lignes.append("")
     chemin.write_text("\n".join(lignes), encoding="utf-8")
+    if importee:
+        marquer_importee(chemin)

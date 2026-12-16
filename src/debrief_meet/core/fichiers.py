@@ -58,6 +58,41 @@ def chemins_audio_reunion(md: Path) -> tuple[Path, Path]:
     return md.with_name("moi"), md.with_name("systeme")
 
 
+# Réunion importée d'un fichier (#24). La piste seule ne suffit pas à la reconnaître :
+# « Supprimer l'audio » l'efface, et le CR doit encore savoir que personne n'est
+# identifié. D'où ce commentaire, que tout réécrivain de `transcription.md` conserve.
+MARQUEUR_IMPORT = "<!-- source: import -->"
+_MOTIF_IMPORT = re.compile(rf"^{re.escape(MARQUEUR_IMPORT)}\s*$", re.MULTILINE)
+
+
+def chemin_audio_import(md: Path) -> Path:
+    """Chemin **sans extension** de la piste unique d'une réunion importée. Ni « moi » ni
+    « systeme » : tous les participants y sont mélangés, la ranger dans `moi` attribuerait
+    tous les propos à l'utilisateur."""
+    return md.with_name("import")
+
+
+def est_importee(md: Path) -> bool:
+    """La réunion vient-elle d'un fichier importé ? Reste vrai une fois l'audio supprimé."""
+    base = chemin_audio_import(md)
+    if any(base.with_suffix(ext).exists() for ext in (".opus", ".wav")):
+        return True
+    try:
+        return _MOTIF_IMPORT.search(md.read_text(encoding="utf-8")) is not None
+    except OSError:
+        return False
+
+
+def marquer_importee(md: Path) -> None:
+    """Pose le marqueur d'import sous le H1 (sans effet s'il y est déjà)."""
+    try:
+        texte = md.read_text(encoding="utf-8")
+    except OSError:
+        return
+    if not _MOTIF_IMPORT.search(texte):
+        md.write_text(_inserer_sous_h1(texte, MARQUEUR_IMPORT), encoding="utf-8")
+
+
 def pistes_audio_existantes(md: Path) -> list[Path]:
     """Fichiers audio retenus (`.opus`/`.wav`) présents à côté du `.md` (Moi + Système)."""
     out: list[Path] = []
@@ -267,6 +302,18 @@ def definir_titre(md: Path, titre: str) -> None:
     md.write_text(f"# {titre}\n\n{texte}", encoding="utf-8")
 
 
+def _inserer_sous_h1(texte: str, commentaire: str) -> str:
+    """`texte` avec `commentaire` sur sa propre ligne juste après le H1 (en tête sans H1)."""
+    lignes = texte.splitlines(keepends=True)
+    for i, ligne in enumerate(lignes):
+        if ligne.startswith("# "):
+            if not ligne.endswith("\n"):
+                lignes[i] = ligne + "\n"
+            lignes.insert(i + 1, commentaire + "\n")
+            return "".join(lignes)
+    return f"{commentaire}\n{texte}"
+
+
 def definir_duree(md: Path, secondes: int) -> None:
     """Écrit (ou met à jour) la durée en secondes dans un commentaire HTML, juste après
     le H1. Invisible au rendu Markdown ; lu ensuite par `duree_reunion`."""
@@ -278,15 +325,7 @@ def definir_duree(md: Path, secondes: int) -> None:
     if _MOTIF_DUREE.search(texte):
         md.write_text(_MOTIF_DUREE.sub(marqueur, texte, count=1), encoding="utf-8")
         return
-    lignes = texte.splitlines(keepends=True)
-    for i, ligne in enumerate(lignes):
-        if ligne.startswith("# "):
-            if not ligne.endswith("\n"):
-                lignes[i] = ligne + "\n"
-            lignes.insert(i + 1, marqueur + "\n")
-            md.write_text("".join(lignes), encoding="utf-8")
-            return
-    md.write_text(f"{marqueur}\n{texte}", encoding="utf-8")
+    md.write_text(_inserer_sous_h1(texte, marqueur), encoding="utf-8")
 
 
 def duree_reunion(md: Path) -> int | None:
@@ -529,6 +568,21 @@ def chemin_reunion(dossier: Path, debut: datetime, titre: str | None = None) -> 
     return cible / "transcription.md"
 
 
+def horodatage_libre(dossier: Path, debut: datetime) -> datetime:
+    """`debut`, avancé d'une seconde tant qu'une réunion de `dossier` porte déjà ce préfixe.
+
+    Le préfixe horodaté est l'**identité** d'une réunion (`resoudre_chemin_reunion`,
+    `identite_reunion`). Deux enregistrements ne commencent pas à la même seconde ; deux
+    imports saisis à « 14:30 », si — et le compteur `-2` de `chemin_reunion` n'y peut
+    rien : il suit le slug, deux titres différents ne le déclenchent même pas. Un
+    renommage pendant la transcription ferait alors échouer le job (#24)."""
+    noms = [d.name for d in dossier.iterdir()] if dossier.is_dir() else []
+    debut = debut.replace(microsecond=0)
+    while any(nom.startswith(nom_dossier_reunion(debut)) for nom in noms):
+        debut += timedelta(seconds=1)
+    return debut
+
+
 class EcrivainReunion:
     def __init__(self, chemin: Path, debut: datetime) -> None:
         self._chemin = chemin
@@ -553,6 +607,15 @@ class EcrivainReunion:
         with self._chemin.open("w", encoding="utf-8") as f:
             f.write(f"# Réunion — {self._debut.strftime('%Y-%m-%d %H:%M')}\n\n")
             f.write(f"> {MARQUEUR_EN_ATTENTE}\n\n")
+
+    def creer_placeholder_import(self, titre: str, duree_s: int) -> None:
+        """`.md` « audio seul » d'un fichier importé, écrit en **une** fois : le watcher
+        liste la réunion dès que ce fichier existe, il doit naître complet. Le dossier
+        existe déjà, avec sa piste."""
+        titre = titre.strip() or f"{_PREFIXE_DEFAUT}{self._debut.strftime('%Y-%m-%d %H:%M')}"
+        self._chemin.write_text(
+            f"# {titre}\n<!-- duree_s: {max(0, int(duree_s))} -->\n{MARQUEUR_IMPORT}\n\n"
+            f"> {MARQUEUR_EN_ATTENTE}\n\n", encoding="utf-8")
 
     def ajouter_tranche(
         self,

@@ -29,6 +29,8 @@ from debrief_meet.core.fichiers import (
     date_heure_reunion,
     definir_duree,
     duree_reunion,
+    est_importee,
+    marquer_importee,
     resoudre_chemin_reunion,
     titre_reunion,
     transcription_en_attente,
@@ -220,7 +222,8 @@ def _ecrire_transcript_local(chemin_md: Path, res: _ResultatVoxtral) -> None:
     dh = date_heure_reunion(chemin_md)
     titre = titre_reunion(chemin_md) or (
         f"Réunion — {dh.strftime('%Y-%m-%d %H:%M')}" if dh else chemin_md.parent.name)
-    duree = duree_reunion(chemin_md)              # lu AVANT réécriture (le commentaire est perdu)
+    duree = duree_reunion(chemin_md)              # lus AVANT réécriture (les commentaires
+    importee = est_importee(chemin_md)            # sont perdus)
     lignes = [f"# {titre}", "", _NOTE_VOXTRAL]
     if not res.avec_systeme:
         lignes.append("> ⚠️ Audio système non disponible — transcription micro uniquement.")
@@ -228,6 +231,8 @@ def _ecrire_transcript_local(chemin_md: Path, res: _ResultatVoxtral) -> None:
         lignes.append("> ⚠️ Microphone non disponible — transcription audio système uniquement.")
     lignes += ["", "---", "", res.transcript]
     chemin_md.write_text("\n".join(lignes).rstrip() + "\n", encoding="utf-8")
+    if importee:
+        marquer_importee(chemin_md)
     if duree is not None:
         definir_duree(chemin_md, duree)
 
