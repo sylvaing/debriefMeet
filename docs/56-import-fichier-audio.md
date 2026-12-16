@@ -1,7 +1,7 @@
 # 56 — Importer un fichier audio comme une réunion
 
 > Spécifié le 2026-12-16, **non implémenté**. S'appuie sur l'écran liste + panneau de
-> docs/54 : à démarrer **après la fusion** de `docs/refonte-interface`.
+> docs/54 et sur la file de docs/57 : à démarrer **après** elles.
 
 ## 1. But
 
@@ -196,9 +196,8 @@ pour les prompts personnalisés et ponctuels, sans migration de config.
   seul bouton « Supprimer la réunion ».
 - **Lancement automatique** : par les chemins existants de `ReunionView`
   (`_transcrire` / `_transcrire_mistral`), donc avec le consentement Mistral au premier
-  envoi. Il n'y a pas de file : si un job tourne déjà, la réunion reste « Audio seul »
-  et un message le dit (« Importé. Une tâche est en cours, lancez la transcription
-  ensuite. »).
+  envoi. Si un job tourne déjà, la transcription rejoint la file de docs/57, à
+  implémenter avant l'import.
 
 ## 6. Conversion
 
@@ -278,7 +277,7 @@ la licence reste LGPL.
   enregistrée.
 - **Échec et annulation** : aucun dossier restant, original intact octet pour octet.
 - **Interface** (tests d'effet) : dépôt d'un fichier, dépôt multiple refusé, case
-  décochée = aucun job, job déjà en cours, distant sans clé, sélection après import
+  décochée = aucun job, job déjà en cours (ajout à la file), distant sans clé, sélection après import
   malgré un filtre actif.
 - Feuille rendue offscreen et regardée, dans les deux modes.
 
