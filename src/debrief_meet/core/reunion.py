@@ -519,8 +519,11 @@ class OrchestrateurReunion(QObject):
         else:
             worker.erreur.connect(self._sur_erreur_tranche)
 
-        thread.finished.connect(worker.deleteLater)
-        # NB : on ne deleteLater() pas le thread — `self._thread` est relu ensuite
+        # PAS de `thread.finished.connect(worker.deleteLater)` : le worker serait détruit
+        # DANS son thread, qui attend le GIL en tenant un verrou interne de Qt ; si l'UI
+        # se redessine au même instant (la fin d'une tranche relance la file), elle attend
+        # ce verrou en tenant le GIL → app figée. Mesuré le 2026-12-16. La référence,
+        # remplacée à la tranche suivante, suffit. Le thread, lui, est relu ensuite
         # (terminer(), garde de sérialisation) ; il est parenté à l'orchestrateur.
         self._worker = worker
         self._thread = thread

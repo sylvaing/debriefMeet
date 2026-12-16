@@ -985,3 +985,18 @@ def test_bilan_reprend_ce_que_les_captures_savent_dire(qapp, qtbot, tmp_path, ca
 
     bilans = [r.getMessage() for r in caplog.records if "Bilan capture réunion" in r.getMessage()]
     assert "micro : déficit +700 ms" in bilans[0]
+
+
+def test_le_worker_n_est_pas_detruit_dans_son_thread(qapp, tmp_path):
+    """Détruit par le thread mourant pendant que l'UI se redessine, il figeait l'app
+    (GIL contre verrou interne de Qt, 2026-12-16)."""
+    import shiboken6
+    orch, _, _, _ = _creer(MachineEtats(), tmp_path)
+    orch._lancer_worker(np.zeros(1600, dtype=np.float32), np.zeros(0, dtype=np.float32),
+                        16_000, 0.0, finale=False)
+    worker, thread = orch._worker, orch._thread
+    thread.quit()
+    assert thread.wait(5000)
+    qapp.processEvents()
+    assert shiboken6.isValid(worker)
+    orch.terminer()
