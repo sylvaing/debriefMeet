@@ -1596,7 +1596,6 @@ class ReunionView(QWidget):
                               self._gestionnaire_cr_mistral, message)
         self.recharger()
 
-
     def _sur_cr_mistral_termine(self, md: object, _sortie: Path) -> None:
         if md is not None:
             self._modele.definir_echec(Path(md), None)

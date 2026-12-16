@@ -10,12 +10,7 @@ from PySide6.QtCore import QObject, Signal
 
 from debrief_meet.core.erreurs_traitement import Categorie
 from debrief_meet.core.fichiers import chemin_cr_mistral, identite_reunion
-from debrief_meet.core.file_traitements import Etape
-from debrief_meet.core.mistral.client import (
-    ErreurAuthMistral,
-    ErreurMistral,
-    ErreurQuotaMistral,
-)
+from debrief_meet.core.mistral.client import ErreurAuthMistral
 from debrief_meet.core.modes import EtatVisuel, MachineEtats
 from debrief_meet.ui import actions_reunion as A
 from debrief_meet.ui import bandeau_file as bf
@@ -25,7 +20,7 @@ from debrief_meet.ui.arbitre_etat_visuel import ArbitreEtatVisuel
 from debrief_meet.ui.reunion_view import ReunionView
 from debrief_meet.ui.sortie import confirmer_sortie
 from debrief_meet.ui.status_pill import HistoryState
-from tests.test_gestionnaire_file import Banc, _reunions, banc  # noqa: F401
+from tests.test_gestionnaire_file import _reunions, banc  # noqa: F401
 from tests.test_reunion_view import _reunion_avec_audio, _selectionner_md
 
 

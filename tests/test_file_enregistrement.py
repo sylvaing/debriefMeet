@@ -115,7 +115,7 @@ def test_reunion_en_direct_retient_whisper_mais_pas_mistral(poste, banc, tmp_pat
 
 def test_la_derniere_tranche_garde_encore_le_moteur(poste, banc, tmp_path, qtbot, monkeypatch):  # noqa: F811
     """L'enregistrement est arrêté, mais sa dernière tranche se transcrit encore."""
-    a, = _reunions(tmp_path, 1)
+    a, b = _reunions(tmp_path, 2)
     porte = threading.Event()
     transcrire = poste.moteur.transcrire
     monkeypatch.setattr(poste.moteur, "transcrire",
@@ -124,10 +124,12 @@ def test_la_derniere_tranche_garde_encore_le_moteur(poste, banc, tmp_path, qtbot
     banc.file.transcrire([a])
     poste.machine.toggle_reunion()
     qtbot.wait(50)
+    banc.file.transcrire([b])
+    qtbot.wait(50)
     assert not poste.machine.est_actif and banc.jobs == []
     porte.set()
     banc.finir()
-    assert banc.jobs == [("whisper", identite_reunion(a))]
+    assert banc.jobs == [("whisper", identite_reunion(m)) for m in (a, b)]
 
 
 def test_mode_distant_rien_ne_change(banc, tmp_path, qtbot, mode_distant):  # noqa: F811

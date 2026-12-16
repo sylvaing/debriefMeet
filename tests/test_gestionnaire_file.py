@@ -257,3 +257,25 @@ def test_journal_sans_titre_de_reunion(banc, tmp_path, mode_distant, caplog):
         assert any(mot in ligne for ligne in lignes), mot
     assert not any("secret" in ligne for ligne in lignes)
 
+
+
+def test_fermer_entre_deux_etapes_ne_lance_pas_la_suivante(banc, tmp_path, qtbot, mode_local):
+    """Rien n'attend, mais la réunion en cours a encore son CR à faire."""
+    md, = _reunions(tmp_path, 1)
+    banc.barriere.clear()
+    banc.file.generer_cr([md])
+    banc.file.abandonner()
+    banc.barriere.set()
+    qtbot.waitUntil(lambda: banc.local.job_en_cours() is None, timeout=5000)
+    qtbot.wait(100)
+    assert banc.jobs == [("whisper", identite_reunion(md))]
+
+
+def test_a_la_fermeture_la_file_est_abandonnee_avant_d_attendre_les_jobs():
+    import inspect
+
+    from debrief_meet import __main__ as principal
+    source = inspect.getsource(principal._demarrer_app)
+    abandon = source.index("aboutToQuit.connect(file.abandonner)")
+    for gestionnaire in ("gestionnaire_diar", "gestionnaire_cr_mistral"):
+        assert abandon < source.index(f"aboutToQuit.connect({gestionnaire}.terminer)")

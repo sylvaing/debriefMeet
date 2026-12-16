@@ -14,7 +14,6 @@ from tests.test_reunion_view import (
     FauxGestionnaireCRMistral,
     _config,
     _reunion_avec_audio,
-    _reunion_en_attente,
     _selectionner,
     _selectionner_md,
     faux_dialog_association,  # noqa: F401 — fixture
