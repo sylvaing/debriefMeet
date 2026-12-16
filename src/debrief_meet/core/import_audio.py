@@ -47,8 +47,7 @@ logger = logging.getLogger(__name__)
 #: **Seule** liste des extensions acceptées : le filtre du sélecteur de fichier, le
 #: message « formats acceptés » et `tests/test_build.py` (qui convertit un échantillon
 #: de chacune avec le ffmpeg réellement livré) la lisent tous. En ajouter une oblige à
-#: revoir `IMPORT_DEMUXERS`/`IMPORT_DECODEURS` de `packaging/build_ffmpeg.sh` : le
-#: ffmpeg embarqué macOS ne lit que ce qui y est listé (#23).
+#: ajouter son échantillon (`tests/fixtures/import_audio/generer.sh`).
 EXTENSIONS = ("m4a", "mp3", "wav", "ogg", "flac", "mp4", "mov", "webm",
               "aac", "opus", "3gp", "mkv")
 

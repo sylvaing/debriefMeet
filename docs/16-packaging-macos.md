@@ -216,6 +216,14 @@ L'app packagée est ainsi **autonome** (Opus garanti, `.opus` historiques toujou
 relisibles), sans dépendance à un brew de la machine cible (Bastien/Alix n'auront
 pas brew).
 
+> **Révisé le 2026-12-16 (décision utilisateur) : build LGPL complet**, toujours compilé
+> par nous — plus de `--disable-everything` ni de liste de composants. 22 Mo au lieu de 3
+> (10 Mo compressés), licence inchangée, cible macOS 14.4 fixée (l'app livrée contenait un
+> binaire visant 26.0). Motif : trois fonctions cassées dans l'app livrée seulement
+> (`aselect`, `segment`, import M4A/MP3/FLAC). Aucun prébuild macOS arm64 clairement LGPL
+> trouvé. `valider_binaire` reconstruit un binaire réduit resté en place. La liste de
+> composants et les contrôles par filtre/muxer décrits ci-dessous sont historiques.
+
 1. **Binaire à embarquer : ffmpeg minimal LGPL, compilé par nous** (arm64,
    liaison statique de libopus, libs système en dynamique — normal sur macOS).
    Pas de prébuild communautaire : ils sont quasi tous « full GPL »
@@ -251,11 +259,7 @@ pas brew).
    à rouvrir dès qu'une invocation de ffmpeg est ajoutée au code.
    **Import d'un fichier audio (#23, 2026-12-16)** : même piège, vu cette fois **avant**
    la livraison — M4A, MP3 et FLAC sortaient en **183** (« Invalid data found when
-   processing input ») sur le binaire embarqué. Composants ajoutés dans les tableaux
-   `IMPORT_DEMUXERS`/`IMPORT_DECODEURS`/`IMPORT_PARSERS` du script, lus à la fois par le
-   `configure` et par `valider_binaire` ; les formats acceptés par l'app sont
-   `core/import_audio.py::EXTENSIONS`, et `tests/test_build.py` en convertit un
-   échantillon chacun avec le binaire livré.
+   processing input »). C'est cette troisième occurrence qui a fait abandonner la liste.
    Validation obligatoire du binaire produit :
    - `otool -L ffmpeg` → uniquement `/usr/lib` + frameworks système (pas de
      `/opt/homebrew`) ;

@@ -710,7 +710,17 @@ L'agent exécute les tests et rapporte la sortie avant toute livraison.
 - Bundle id : `com.sylvaingarcia.debriefmeet` (aligné partout, y compris `demarrage_auto.py`, depuis 2026-07-02).
 - **Pas d'auto-update en v1** — MAJ = re-téléchargement manuel du `.dmg`.
 - La config (`platformdirs`) et les transcriptions (`~/Documents/debriefMeet`) vivent hors du bundle → survivent au remplacement.
-- **ffmpeg embarqué (LGPL, `packaging/build_ffmpeg.sh`)** : à compiler une fois avant `build_app.sh` (binaire non versionné, `packaging/vendor/`). Pièges configure : les demuxers/muxers PCM bruts s'activent sous leur nom **interne** (`pcm_f32le`, `pcm_s16le`), pas le nom court de `ffmpeg -demuxers` (`f32le`/`s16le`) ; `--disable-postproc` n'existe plus en ffmpeg 8.1.x ; et **la liste des filtres se périme** — `aselect,asetpts` manquaient (ajoutés le 2026-08-18), donc la compaction des silences Mistral échouait **dans l'app livrée uniquement**, jamais en dev où répond le ffmpeg Homebrew complet. Toute nouvelle invocation de ffmpeg dans le code oblige à revisiter `--enable-*` ; `valider_binaire` exige désormais ces filtres (binaire trop ancien → reconstruit) et le build rejoue les 2 passes de `compacter_piste`. **Même piège une 2ᵉ fois le 2026-09-02** : le **muxer `segment`** manquait → le repli découpage Mistral était cassé dans l'app livrée depuis toujours (jamais déclenché sur macOS avant le repli 5xx de docs/42 §10.1) ; sans lui ffmpeg ne reconnaît même pas `-segment_time` et sort en **8** (« Unrecognized option »), ce qui ne ressemble pas à « composant absent ». macOS seul touché (Windows = build BtbN complet, Linux = ffmpeg système). Muxer ajouté + exigé par `valider_binaire` + commande exacte du repli rejouée dans le build ; et `tests/test_build.py` interroge maintenant le **binaire livré** sur les muxers/filtres utilisés par le code — les 2 régressions étaient invisibles à `make test`. ⚠️ **À ne pas confondre avec la famille voisine** : l'échec de compaction du 2026-09-07 (exit **244**) n'était PAS un composant absent mais la limite d'imbrication de l'évaluateur d'expressions de `libavutil` — il échouait donc aussi en dev, et sur les 3 OS. Le réflexe « ajouter un `--enable-*` » n'aurait rien réparé : docs/42 §10.6.
+- **ffmpeg embarqué (LGPL, `packaging/build_ffmpeg.sh`)** : à compiler une fois avant
+  `build_app.sh` (~2 min, binaire non versionné, `packaging/vendor/`). **Complet depuis le
+  2026-12-16** (22 Mo au lieu de 3) : le build réduit à une liste de composants
+  (`--disable-everything`) a cassé trois fonctions **dans l'app livrée uniquement**, jamais
+  en dev où répond le ffmpeg Homebrew : compaction des silences (`aselect`), repli découpage
+  (`segment`), import M4A/MP3/FLAC. Ne pas y revenir ; `valider_binaire` reconstruit un
+  ancien binaire réduit, et `tests/test_build.py` exerce le **binaire livré**. Pour tester
+  l'app de dev avec lui : `PATH=$PWD/packaging/vendor:$PATH`. Windows = build BtbN complet,
+  Linux = ffmpeg système. ⚠️ Un échec ffmpeg n'est pas toujours un composant absent : la
+  compaction sortait en **244** à cause de la limite d'imbrication des expressions de
+  `libavutil`, sur les 3 OS et en dev aussi (docs/42 §10.6).
 - **PortAudio recompilé (`packaging/build_portaudio.sh`, docs/16 §5.7)** : la dylib de
   sounddevice (v19.7.0) s'interbloque parfois à l'arrêt du micro (PortAudio#1174) ; le
   bundle embarque v19.7.0 + #1175, substituée par le spec. À retirer quand une release

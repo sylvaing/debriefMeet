@@ -1,15 +1,19 @@
 #!/bin/bash
-# build_ffmpeg.sh — compile un ffmpeg minimal LGPL (arm64) pour l'embarquer dans
+# build_ffmpeg.sh — compile un ffmpeg LGPL complet (arm64) pour l'embarquer dans
 # debriefMeet.app (docs/16 §5.5, décision utilisateur du 2026-07-12 : option b).
+#
+# COMPLET depuis le 2026-12-16 (décision utilisateur). Le build d'origine
+# (`--disable-everything` + liste de composants) pesait 3 Mo au lieu de 22, mais tout
+# usage nouveau de ffmpeg marchait en dev (Homebrew, complet) et échouait DANS L'APP
+# LIVRÉE : compaction des silences (`aselect`, 2026-08-18), repli découpage (`segment`,
+# 2026-09-02), puis l'import M4A/MP3/FLAC. Ne pas revenir à une liste.
 #
 # Pourquoi compiler nous-mêmes plutôt qu'utiliser un prébuild communautaire :
 # les prébuilds courants (evermeet, John Van Sickle…) sont quasi tous
 # --enable-gpl (x264/x265…) et le binaire Homebrew embarque des dylibs
 # /opt/homebrew non portables sur une machine cible sans brew (Bastien/Alix).
-# Le code de l'app n'utilise que : encodage PCM→Opus (core/fichiers.py), décodage
-# Opus/PCM/WAV→PCM (core/audio.py) et conversion d'un fichier importé (M4A, MP3,
-# FLAC, WebM… → Opus, core/import_audio.py, #23) — entièrement dans le périmètre LGPL
-# (--disable-gpl --disable-nonfree, libopus = BSD, décodeurs natifs à ffmpeg).
+# Tout ce que l'app utilise tient dans le périmètre LGPL (--disable-gpl
+# --disable-nonfree, libopus = BSD, décodeurs natifs à ffmpeg).
 #
 # Idempotent : si packaging/vendor/ffmpeg existe déjà et passe la validation,
 # ne recompile pas. Usage : bash packaging/build_ffmpeg.sh [--force]
@@ -37,24 +41,25 @@ echo() { command echo "$@"; }
 info() { echo "==> $*"; }
 err()  { echo "✗ $*" >&2; exit 1; }
 
-# ── Import d'un fichier audio (#23) ─────────────────────────────────────────────
-# Une seule liste par famille : elle sert au `configure` ET à `valider_binaire`, donc un
-# format ajouté ici est à la fois compilé et exigé. Formats acceptés par l'app :
-# `core/import_audio.py::EXTENSIONS` — `tests/test_build.py` convertit réellement un
-# échantillon de chacun avec le binaire produit.
-#   mov      m4a, mp4, mov, 3gp        (aac, alac, amrnb, amrwb)
-#   matroska webm, mkv                 (opus, vorbis)
-IMPORT_DEMUXERS=(mov mp3 aac flac matroska)
-IMPORT_DECODEURS=(aac alac amrnb amrwb mp3float flac vorbis pcm_s24le pcm_s32le pcm_u8)
-# Les parsers n'apparaissent dans aucune liste de `ffmpeg` : `valider_binaire` ne peut pas
-# les exiger, la conversion réelle de test_build.py est leur seul contrôle.
-IMPORT_PARSERS=(aac mpegaudio flac opus vorbis)
-joindre() { local IFS=,; command echo "$*"; }
+# Version minimale de macOS de l'app (docs/16 §1). Sans elle, le binaire vise la version
+# du Mac qui compile (constaté : 26.0 dans l'app livrée).
+export MACOSX_DEPLOYMENT_TARGET="14.4"
 
 # ── Validation du binaire (réutilisée en sortie normale et pour le check idempotent) ─
 valider_binaire() {
     local bin="$1"
     [[ -x "$bin" ]] || return 1
+    # `return 1` et non `err` : un build réduit d'avant le 2026-12-16 doit être
+    # RECONSTRUIT sur le chemin idempotent, ni accepté ni fatal au script.
+    local version
+    version="$("$bin" -version 2>/dev/null)" || return 1
+    if grep -q -- "--disable-everything" <<< "$version"; then
+        echo "✗ ffmpeg réduit (--disable-everything) : des fonctions de l'app y manquent" >&2
+        return 1
+    fi
+    if grep -q -- "--enable-gpl" <<< "$version"; then
+        err "le binaire est compilé --enable-gpl (inattendu, licence non conforme)."
+    fi
     # Aucune dépendance Homebrew/tierce : uniquement système.
     if otool -L "$bin" | tail -n +2 | grep -vqE '^\s*(/usr/lib|/System)/'; then
         otool -L "$bin" >&2
@@ -62,50 +67,6 @@ valider_binaire() {
     fi
     "$bin" -hide_banner -encoders 2>/dev/null | grep -q "libopus" \
         || err "encodeur libopus absent du binaire compilé."
-    # `aselect`/`asetpts` : compaction des silences avant envoi à Voxtral
-    # (core/mistral/silences.py). Absents du build d'origine → la compaction échouait
-    # DANS L'APP LIVRÉE et jamais en dev (ffmpeg Homebrew complet) : chaque transcription
-    # envoyait l'audio intégral, silences compris (constaté le 2026-08-18).
-    # `return 1` et non `err` : sur le chemin idempotent, un binaire dépourvu de ces
-    # filtres doit être RECONSTRUIT, pas faire échouer le script.
-    local dispo
-    dispo="$("$bin" -hide_banner -filters 2>/dev/null | awk '{print $2}')"
-    for filtre in aselect asetpts; do
-        if ! grep -qx "$filtre" <<< "$dispo"; then
-            echo "✗ filtre $filtre absent du binaire (compaction des silences cassée)" >&2
-            return 1
-        fi
-    done
-    # Muxer `segment` : repli découpage quand une piste entière est refusée
-    # (core/mistral/decoupage.py). Absent du build d'origine → le repli échouait DANS
-    # L'APP LIVRÉE et jamais en dev : sans ce muxer, ffmpeg ne reconnaît même pas
-    # `-segment_time` et sort en 8 (« Unrecognized option »). Constaté le 2026-09-02
-    # sur une réunion de 1 h 52 : 503 Mistral → repli découpage → CR perdu.
-    # `return 1` pour la même raison que les filtres : reconstruire, pas échouer.
-    if ! "$bin" -hide_banner -muxers 2>/dev/null | awk '{print $2}' | grep -qx "segment"; then
-        echo "✗ muxer segment absent du binaire (repli découpage Mistral cassé)" >&2
-        return 1
-    fi
-    # Import d'un fichier audio : sans eux, M4A/MP3/FLAC sont refusés (code 183,
-    # « Invalid data found when processing input ») DANS L'APP LIVRÉE seulement, jamais
-    # en dev (mesuré le 2026-12-16). Même raison que ci-dessus pour `return 1`.
-    # Un demuxer peut porter plusieurs noms (« mov,mp4,m4a,3gp,3g2,mj2 »).
-    dispo="$("$bin" -hide_banner -demuxers 2>/dev/null | awk '{print $2}' | tr ',' '\n')"
-    for demuxer in "${IMPORT_DEMUXERS[@]}"; do
-        if ! grep -qx "$demuxer" <<< "$dispo"; then
-            echo "✗ demuxer $demuxer absent du binaire (import de fichiers audio cassé)" >&2
-            return 1
-        fi
-    done
-    dispo="$("$bin" -hide_banner -decoders 2>/dev/null | awk '{print $2}')"
-    for decodeur in "${IMPORT_DECODEURS[@]}"; do
-        if ! grep -qx "$decodeur" <<< "$dispo"; then
-            echo "✗ décodeur $decodeur absent du binaire (import de fichiers audio cassé)" >&2
-            return 1
-        fi
-    done
-    "$bin" -version 2>/dev/null | grep -q -- "--enable-gpl" \
-        && err "le binaire est compilé --enable-gpl (inattendu, licence non conforme)."
     return 0
 }
 
@@ -170,25 +131,18 @@ info "compilation de libopus ${OPUS_VERSION} (statique)…"
     lancer "$BUILD/opus-install.log" make install
 )
 
-# ── 3. ffmpeg minimal LGPL ────────────────────────────────────────────────────────
-info "compilation de ffmpeg ${FFMPEG_VERSION} (LGPL minimal, libopus statique)…"
+# ── 3. ffmpeg LGPL complet ────────────────────────────────────────────────────────
+info "compilation de ffmpeg ${FFMPEG_VERSION} (LGPL complet, libopus statique)…"
 (
     cd "$FFMPEG_SRC"
     export PKG_CONFIG_PATH="$OPUS_PREFIX/lib/pkgconfig"
     lancer "$BUILD/ffmpeg-configure.log" \
         ./configure \
         --disable-gpl --disable-nonfree \
-        --disable-everything \
         --disable-doc --disable-ffplay --disable-ffprobe \
         --disable-network --disable-avdevice \
         --disable-autodetect \
-        --enable-protocol=file,pipe \
-        --enable-demuxer="pcm_f32le,pcm_s16le,ogg,wav,$(joindre "${IMPORT_DEMUXERS[@]}")" \
-        --enable-muxer=opus,ogg,wav,pcm_s16le,segment \
-        --enable-decoder="pcm_f32le,pcm_s16le,opus,libopus,$(joindre "${IMPORT_DECODEURS[@]}")" \
-        --enable-parser="$(joindre "${IMPORT_PARSERS[@]}")" \
-        --enable-encoder=pcm_s16le,libopus \
-        --enable-filter=aresample,aformat,anull,aselect,asetpts \
+        --enable-zlib \
         --enable-libopus \
         --pkg-config-flags="--static" \
         --extra-cflags="-I$OPUS_PREFIX/include" \
@@ -225,8 +179,7 @@ with open("'"$TMPT"'/in.f32", "wb") as f:
 info "cycle encode → décode Opus OK."
 
 # Compaction des silences (core/mistral/silences.py::compacter_piste) — les DEUX passes,
-# avec la syntaxe exacte de l'app. Ce que la vérification des filtres seule ne dit pas :
-# que la chaîne complète (aselect + asetpts + muxer wav + réencodage Opus) fonctionne.
+# avec la syntaxe exacte de l'app.
 info "test réel compaction des silences (2 passes, commandes exactes de l'app)…"
 "$OUT" -y -loglevel error -i "$TMPT/test.opus" \
     -af "aselect='between(t,0.000,0.400)+between(t,0.600,0.900)',asetpts=N/SR" \
@@ -237,8 +190,7 @@ info "test réel compaction des silences (2 passes, commandes exactes de l'app)�
 info "compaction des silences OK."
 
 # Découpage en segments (core/mistral/decoupage.py::decouper_piste) — commande exacte du
-# repli. La vérification du muxer seule ne dit pas que la chaîne complète fonctionne :
-# `-f segment` délègue à un muxer enfant (ici `opus`) qui doit être présent lui aussi.
+# repli : `-f segment` délègue à un muxer enfant (ici `opus`).
 info "test réel découpage en segments (commande exacte du repli Mistral)…"
 "$OUT" -y -loglevel error -i "$TMPT/test.opus" \
     -f segment -segment_time 1 -reset_timestamps 1 -c copy "$TMPT/seg_%03d.opus"
@@ -249,9 +201,9 @@ info "découpage en segments OK."
 cat > "$LICENSE_OUT" <<EOF
 # Licence — ffmpeg embarqué (vendor/ffmpeg)
 
-Ce binaire est un build **minimal** de ffmpeg ${FFMPEG_VERSION}, compilé par
-debriefMeet pour l'encodage/décodage Opus (rétention audio des réunions,
-cf. \`docs/16-packaging-macos.md\` §5.5). Aucun composant \`--enable-gpl\` n'est
+Ce binaire est un build de ffmpeg ${FFMPEG_VERSION}, compilé par debriefMeet pour
+lire et convertir l'audio des réunions et des fichiers importés (cf.
+\`docs/16-packaging-macos.md\` §5.5). Aucun composant \`--enable-gpl\` n'est
 activé — build sous licence **LGPL 2.1 ou supérieure**.
 
 - ffmpeg ${FFMPEG_VERSION} — https://ffmpeg.org — LGPL 2.1+ (\`--disable-gpl --disable-nonfree\`).

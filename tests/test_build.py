@@ -339,14 +339,11 @@ class TestFfmpegVendor:
         ).stdout
         assert "libopus" in encoders
 
-    # `--disable-everything` n'active QUE ce qui est listé dans `build_ffmpeg.sh` :
-    # toute nouvelle invocation de ffmpeg dans le code peut donc marcher en dev
-    # (ffmpeg Homebrew complet) et échouer DANS L'APP LIVRÉE. Deux occurrences
-    # réelles : `aselect`/`asetpts` absents (compaction des silences cassée depuis
-    # toujours, docs/48) et le muxer `segment` absent (repli découpage Mistral, CR
-    # d'une réunion de 1 h 52 perdu le 2026-09-02). Les deux étaient invisibles à la
-    # lecture du code comme à `make test` — d'où ces deux tests, qui interrogent le
-    # binaire réellement livré.
+    # L'app livrée utilise CE binaire, le dev celui de Homebrew. Tant que le build était
+    # réduit à une liste de composants, trois fonctions ont été cassées dans l'app livrée
+    # sans que `make test` le voie (compaction des silences, repli découpage, import).
+    # Il est complet depuis le 2026-12-16 ; ces tests interrogent le binaire livré pour
+    # que cela reste vrai.
     MUXERS_REQUIS = {
         "opus": "rétention audio (core/fichiers.py)",
         "wav": "repli WAV Mistral + passe 1 de la compaction",
@@ -376,7 +373,7 @@ class TestFfmpegVendor:
         for muxer, usage in self.MUXERS_REQUIS.items():
             assert muxer in dispo, (
                 f"muxer {muxer} absent du binaire embarqué — {usage} échouera "
-                f"dans l'app livrée (ajouter à --enable-muxer dans build_ffmpeg.sh)"
+                "dans l'app livrée"
             )
 
     def test_binaire_a_les_filtres_utilises_par_le_code(self):
@@ -386,7 +383,7 @@ class TestFfmpegVendor:
         for filtre, usage in self.FILTRES_REQUIS.items():
             assert filtre in dispo, (
                 f"filtre {filtre} absent du binaire embarqué — {usage} échouera "
-                f"dans l'app livrée (ajouter à --enable-filter dans build_ffmpeg.sh)"
+                "dans l'app livrée"
             )
 
     def _opus_de_test(self, tmp_path, duree_s: int = 40):
@@ -507,13 +504,12 @@ class TestFfmpegVendor:
         # Un demuxer peut porter plusieurs noms : « mov,mp4,m4a,3gp,3g2,mj2 ».
         demuxers = {n for noms in self._noms("-demuxers") for n in noms.split(",")}
         decodeurs = self._noms("-decoders")
-        for attendus, dispo, option in (
-                (self.DEMUXERS_IMPORT, demuxers, "IMPORT_DEMUXERS"),
-                (self.DECODEURS_IMPORT, decodeurs, "IMPORT_DECODEURS")):
+        for attendus, dispo in ((self.DEMUXERS_IMPORT, demuxers),
+                                (self.DECODEURS_IMPORT, decodeurs)):
             absents = set(attendus) - dispo
             assert not absents, (
                 f"{absents} absent(s) du binaire embarqué — l'import échouera dans l'app "
-                f"livrée ({option} de build_ffmpeg.sh)")
+                "livrée")
 
     @pytest.mark.parametrize("nom", ECHANTILLONS_IMPORT)
     def test_conversion_reelle_de_chaque_format_avec_le_binaire_embarque(
@@ -530,13 +526,30 @@ class TestFfmpegVendor:
         executer(str(self.BINAIRE), *arguments_conversion(DOSSIER_IMPORT / nom, sortie))
         _verifier_deux_secondes_sonores(str(self.BINAIRE), sortie, tmp_path)
 
-    def test_build_ffmpeg_exige_les_composants_de_l_import(self):
-        """Un binaire d'avant l'import doit être RECONSTRUIT (`return 1`), pas accepté."""
+    def test_binaire_vise_la_version_minimale_de_l_app(self):
+        """Sinon il vise le macOS du Mac qui compile, plus récent que celui promis."""
+        if not self.BINAIRE.exists():
+            pytest.skip("ffmpeg non compilé — lancer : bash packaging/build_ffmpeg.sh")
+        sortie = subprocess.run(["otool", "-l", str(self.BINAIRE)],
+                                capture_output=True, text=True, check=True).stdout
+        assert "minos 14.4" in sortie
+
+    @pytest.mark.parametrize("options, attendu", [
+        ("--disable-gpl --disable-everything --enable-libopus", 1),
+        ("--disable-gpl --enable-libopus", 0),
+    ])
+    def test_un_binaire_reduit_est_reconstruit(self, tmp_path, options, attendu):
+        """`valider_binaire` refuse (`return 1` → reconstruction) un build d'avant le
+        2026-12-16 resté dans `packaging/vendor/`, et accepte un build complet."""
+        faux = tmp_path / "ffmpeg"
+        faux.write_text(f'#!/bin/bash\necho "configuration: {options} libopus"\n')
+        faux.chmod(0o755)
         script = self.BUILD_SH.read_text(encoding="utf-8")
-        validation = script[script.index("valider_binaire() {"):script.index("\nif [[ -x")]
-        for tableau in ("IMPORT_DEMUXERS", "IMPORT_DECODEURS"):
-            boucle = validation[validation.index(f'"${{{tableau}[@]}}"'):]
-            assert "return 1" in boucle[:boucle.index("done")]
+        fonction = script[script.index("valider_binaire() {"):script.index("\nif [[ -x")]
+        resultat = subprocess.run(
+            ["bash", "-c", f'err() {{ exit 9; }}; otool() {{ echo entete; }}\n{fonction}\n'
+             f'valider_binaire "{faux}"'], capture_output=True, text=True)
+        assert resultat.returncode == attendu, resultat.stderr
 
 
 def test_un_echantillon_d_import_par_extension_acceptee():
