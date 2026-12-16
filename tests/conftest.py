@@ -36,6 +36,22 @@ def pytest_sessionfinish(session):
         qtgui.QGuiApplication.clipboard().clear()
 
 
+@pytest.fixture(scope="session")
+def qapp(qapp):
+    """`qapp` de pytest-qt, avec les polices de l'app sous Windows « offscreen ».
+
+    Ce plugin n'y voit aucune police : Qt mesure alors chaque caractère comme un carré
+    de la taille de la police (29 caractères en 10 px = 290 px au lieu d'environ 130),
+    et tout test de mise en page échoue sans que l'app soit en cause. On charge donc
+    IBM Plex, comme l'app au démarrage.
+    """
+    if sys.platform == "win32" and qapp.platformName() == "offscreen":
+        from debrief_meet.ui.polices import charger_polices
+
+        charger_polices(qapp)
+    return qapp
+
+
 def _forcer_mode(monkeypatch, valeur: str) -> None:
     """Épingle le mode de transcription (docs/45) directement sur l'état module.
 

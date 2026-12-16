@@ -220,7 +220,8 @@ Après le correctif « Quitter » du tray sous Linux (2026-08-24) : **+4 tests**
 souris effectif ailleurs, sortie aussi par `trigger()` (clavier/hôte externe), et
 pas de double sortie sur le chemin souris. ⚠️ `make test` se termine par un
 `Segmentation fault: 11` **au teardown de pytest, après le rapport** — préexistant
-sur `main`, non lié à ce correctif (vérifié en stash).
+sur `main`, non lié à ce correctif (vérifié en stash). **Corrigé le 2026-12-16**
+(`tests/conftest.py` vide le presse-papiers offscreen) ; plus aucun build ne le tolère.
 
 Après le correctif de la colonne actions + l'icône de job de l'Historique
 (2026-08-24, **validé manuellement** par Sylvain) : **1498 passed**, 0 échec en

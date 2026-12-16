@@ -209,7 +209,9 @@ def test_encart_bluemind_etape_2_ne_deborde_pas(qapp):
     textes = [t for t in racine.findall("s:text", ns) if haut <= float(t.get("y")) <= bas]
     assert textes
     for t in textes:
-        police = QFont("Helvetica Neue")
+        # Arial puis IBM Plex : Helvetica Neue n'existe que sur macOS, et Windows en
+        # offscreen n'a que les polices de l'app (cf. `qapp` dans conftest.py).
+        police = QFont(["Helvetica Neue", "Arial", "IBM Plex Sans"])
         police.setPixelSize(round(float(t.get("font-size"))))
         largeur = QFontMetricsF(police).horizontalAdvance(t.text) * 1.1
         assert float(t.get("x")) + largeur <= droite, t.text

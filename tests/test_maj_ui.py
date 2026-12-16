@@ -5,6 +5,8 @@ passage de main au Quitter et pas avant, Linux, réunion en cours), notification
 (gardée par `notifications`, différée hors IDLE) et section Préférences."""
 from __future__ import annotations
 
+import shlex
+
 import pytest
 
 from debrief_meet import __version__
@@ -412,7 +414,7 @@ def test_a_la_fermeture_declenche_le_handoff_au_quitter_et_pas_avant(ctx, fen, m
     assert principal.passer_la_main_apres_exec() == "maj"
     assert handoff_macos == [["/bin/sh", str(tmp_path / "cache" / "installer.sh")]]
     script = (tmp_path / "cache" / "installer.sh").read_text()
-    assert f"ZIP={verif.fichier}" in script
+    assert f"ZIP={shlex.quote(str(verif.fichier))}" in script
     assert 'open "$APP"' not in script, "l'utilisateur a quitté : pas de relance"
     tray._timer_chrono.stop()
 

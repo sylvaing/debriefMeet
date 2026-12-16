@@ -721,6 +721,23 @@ class TestSpecWindows:
 
 # ── Mise à jour automatique : chaîne de publication (docs/53 §4) ──────────────
 
+class TestGatesPytest:
+    """Un crash natif de pytest doit arrêter le build, sur les 3 OS."""
+
+    def test_windows_refuse_aussi_les_codes_negatifs(self):
+        """`if errorlevel 1` signifie « >= 1 » : un crash (0xC0000005, négatif)
+        passait, et la v0.4.2 a été publiée avec 2 tests en échec."""
+        script = (ROOT / "packaging" / "windows" / "build_app.cmd").read_text(encoding="utf-8")
+        lignes = script.splitlines()
+        i, = [i for i, l in enumerate(lignes) if l.startswith("python -m pytest")]
+        assert lignes[i + 1] == "if %errorlevel% neq 0 goto :error"
+        assert "if errorlevel 1 goto" not in script
+
+    def test_linux_et_macos_ne_tolerent_plus_le_crash_de_sortie(self):
+        for chemin in ("packaging/linux/build_app.sh", ".github/workflows/build.yml"):
+            assert "-eq 139" not in (ROOT / chemin).read_text(encoding="utf-8"), chemin
+
+
 class TestMiseAJourPackaging:
     """Ce que la CI doit publier pour que `core/mise_a_jour.py` trouve quelque chose :
     zip macOS, assets renommés, manifeste signé et vérifié, uploadés dans le bon ordre.

@@ -7,10 +7,11 @@ import hashlib
 import json
 import logging
 import os
+import shlex
 import stat
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import httpx
 import pytest
@@ -372,8 +373,10 @@ def test_script_windows_attend_le_pid_puis_lance_en_silent():
 
 def test_script_macos_remplace_avec_retour_arriere():
     s = maj.script_remplacement_macos(
-        4242, Path("/Users/x y/Library/Caches/debriefMeet/mises_a_jour/debriefMeet-0.4.0.zip"),
-        Path("/Applications/debriefMeet.app"), Path("/Users/x y/Library/Caches/debriefMeet/mises_a_jour/installation.log"))
+        # Chemins POSIX explicites : `Path` les écrirait avec des `\` sous Windows.
+        4242, PurePosixPath("/Users/x y/Library/Caches/debriefMeet/mises_a_jour/debriefMeet-0.4.0.zip"),
+        PurePosixPath("/Applications/debriefMeet.app"),
+        PurePosixPath("/Users/x y/Library/Caches/debriefMeet/mises_a_jour/installation.log"))
     assert s.startswith("#!/bin/sh\n")
     assert 'while kill -0 "$PID"' in s and "PID=4242" in s
     assert "ZIP='/Users/x y/Library/Caches/debriefMeet/mises_a_jour/debriefMeet-0.4.0.zip'" in s
@@ -487,7 +490,8 @@ def test_appliquer_macos_spawn_sh_detache(monkeypatch, tmp_path):
     (args, kwargs), = appels
     assert args[0] == ["/bin/sh", str(tmp_path / "installer.sh")]
     assert kwargs["start_new_session"] is True
-    assert "APP=/Applications/debriefMeet.app\n" in (tmp_path / "installer.sh").read_text()
+    app = shlex.quote(str(Path("/Applications/debriefMeet.app")))   # `\` sous Windows
+    assert f"APP={app}\n" in (tmp_path / "installer.sh").read_text()
 
 
 @pytest.mark.parametrize("relancer", [True, False])

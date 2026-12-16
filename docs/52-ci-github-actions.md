@@ -310,7 +310,8 @@ rapide.
   2. **Run 7** — gate macOS **1608 passed, 1 skipped** puis `exit 139` : le segfault
      connu au **teardown** de pytest (CLAUDE.md), que seul `packaging/linux/build_app.sh`
      tolérait. Le step macOS applique désormais la même règle (139 accepté uniquement
-     avec un résumé « N passed » sans « failed »).
+     avec un résumé « N passed » sans « failed »). *Tolérance retirée le 2026-12-16, cf.
+     ci-dessous.*
   3. **Run 8 ✅ — premier DMG produit par la CI** : `macos` 7 min 13 (ffmpeg LGPL
      restauré du cache, helper Swift compilé, `make dmg`, `create-dmg` hors session
      graphique OK), bundle signé `Authority=debriefMeet Local` /
@@ -342,3 +343,16 @@ rapide.
   été déplacé sur le commit de ré-épinglage — possible parce qu'aucune Release n'avait
   été créée (les jobs `release`/`manifeste` dépendent des 3 builds). La VM, éteinte ce
   jour-là, retéléchargera au prochain build natif (SHA changé).
+
+- **2026-12-16, run 49767880880** (`31a7bc7`) : `linux` et `macos` ✅ **sans** RC=139 —
+  le crash de sortie de pytest est corrigé (presse-papiers offscreen vidé par
+  `tests/conftest.py`), les deux tolérances sont donc retirées. `windows` ❌, 6 échecs
+  **déjà présents au run précédent**, pourtant vert : `if errorlevel 1` signifie « ≥ 1 »,
+  et un crash natif rend un code **négatif** — la gate laissait tout passer (déduit des
+  logs, le code lui-même n'y figure pas). La **v0.4.2 a ainsi été publiée avec 2 tests en
+  échec**, sans conséquence (script de mise à jour macOS testé sous Windows).
+  `build_app.cmd` teste désormais `%errorlevel% neq 0`. Les 6 échecs étaient des défauts
+  de **test** : 3 chemins POSIX écrits avec `Path`, et 3 mesures de texte faites **sans
+  aucune police** — Qt « offscreen » n'en voit pas sous Windows et compte 1 em par
+  caractère. Reproductible sur Mac avec `QT_QPA_PLATFORM=minimal` (mêmes valeurs au pixel
+  près) ; la fixture `qapp` charge IBM Plex sous Windows.

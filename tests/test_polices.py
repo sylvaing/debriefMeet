@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtGui import QFontDatabase, QFontMetricsF
 
 from debrief_meet.ui.polices import _FICHIERS, FONT_DIR, MONO, SANS, charger_polices
 
@@ -16,6 +16,13 @@ def test_charger_polices_enregistre_sans_et_mono(qapp):
     familles = QFontDatabase.families()
     assert SANS in familles
     assert MONO in familles
+
+
+def test_les_textes_sont_mesures_avec_une_vraie_police(qapp):
+    """Sans aucune police, Qt donne à chaque caractère la même largeur carrée : les
+    tests de mise en page ne mesureraient plus rien de réel (Windows offscreen)."""
+    mesures = QFontMetricsF(qapp.font())
+    assert mesures.horizontalAdvance("iiii") < mesures.horizontalAdvance("MMMM")
 
 
 @pytest.mark.parametrize("nom", _FICHIERS)
