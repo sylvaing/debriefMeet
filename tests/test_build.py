@@ -276,6 +276,24 @@ class TestHelperSwift:
         )
 
 
+# Échantillons synthétiques de l'import (sinus de 2 s, cf. generer.sh).
+DOSSIER_IMPORT = Path(__file__).parent / "fixtures" / "import_audio"
+ECHANTILLONS_IMPORT = sorted(p.name for p in DOSSIER_IMPORT.glob("sinus*.*"))
+
+
+def _verifier_deux_secondes_sonores(exe: str, opus: Path, dossier: Path) -> None:
+    """`opus` dure ~2 s et contient du son : un fichier non vide ne suffirait pas."""
+    from scipy.io import wavfile
+
+    wav = dossier / "verif.wav"
+    subprocess.run([exe, "-y", "-v", "error", "-i", str(opus), str(wav)],
+                   check=True, capture_output=True)
+    taux, audio = wavfile.read(wav)
+    assert audio.ndim == 1, "la piste importée doit être mono"
+    assert abs(len(audio) / taux - 2.0) < 0.15
+    assert abs(audio.astype("float32")).mean() > 100
+
+
 @pytest.mark.skipif(not IS_MACOS, reason="ffmpeg embarqué macOS uniquement")
 class TestFfmpegVendor:
     """ffmpeg LGPL embarqué (docs/16-packaging-macos.md §5.5).
@@ -475,6 +493,57 @@ class TestFfmpegVendor:
         segments = decoupage.decouper_piste(source, tmp_path / "out", limite_s=2)
         assert len(segments) >= 2, f"découpage sans effet : {segments}"
         assert all(s.stat().st_size > 0 for s in segments)
+
+    # Import d'un fichier audio (#23) : M4A, MP3 et FLAC étaient refusés (code 183) par
+    # le binaire embarqué, et lui seul — l'import aurait marché en dev et échoué dans
+    # l'app livrée macOS, 3ᵉ occurrence de cette famille.
+    DEMUXERS_IMPORT = ("mov", "mp3", "aac", "wav", "ogg", "flac", "matroska")
+    DECODEURS_IMPORT = ("aac", "alac", "amrnb", "amrwb", "mp3float", "flac", "vorbis",
+                        "opus", "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_u8")
+
+    def test_binaire_a_les_demuxers_et_decodeurs_de_l_import(self):
+        if not self.BINAIRE.exists():
+            pytest.skip("ffmpeg non compilé — lancer : bash packaging/build_ffmpeg.sh")
+        # Un demuxer peut porter plusieurs noms : « mov,mp4,m4a,3gp,3g2,mj2 ».
+        demuxers = {n for noms in self._noms("-demuxers") for n in noms.split(",")}
+        decodeurs = self._noms("-decoders")
+        for attendus, dispo, option in (
+                (self.DEMUXERS_IMPORT, demuxers, "IMPORT_DEMUXERS"),
+                (self.DECODEURS_IMPORT, decodeurs, "IMPORT_DECODEURS")):
+            absents = set(attendus) - dispo
+            assert not absents, (
+                f"{absents} absent(s) du binaire embarqué — l'import échouera dans l'app "
+                f"livrée ({option} de build_ffmpeg.sh)")
+
+    @pytest.mark.parametrize("nom", ECHANTILLONS_IMPORT)
+    def test_conversion_reelle_de_chaque_format_avec_le_binaire_embarque(
+            self, nom, tmp_path):
+        """La commande de l'app, sur un échantillon de chaque format — la présence des
+        composants ne dit rien de la chaîne complète (ni des *parsers*, que ffmpeg ne
+        liste pas)."""
+        if not self.BINAIRE.exists():
+            pytest.skip("ffmpeg non compilé — lancer : bash packaging/build_ffmpeg.sh")
+        from debrief_meet.core.ffmpeg import executer
+        from debrief_meet.core.import_audio import arguments_conversion
+
+        sortie = tmp_path / "import.opus"
+        executer(str(self.BINAIRE), *arguments_conversion(DOSSIER_IMPORT / nom, sortie))
+        _verifier_deux_secondes_sonores(str(self.BINAIRE), sortie, tmp_path)
+
+    def test_build_ffmpeg_exige_les_composants_de_l_import(self):
+        """Un binaire d'avant l'import doit être RECONSTRUIT (`return 1`), pas accepté."""
+        script = self.BUILD_SH.read_text(encoding="utf-8")
+        validation = script[script.index("valider_binaire() {"):script.index("\nif [[ -x")]
+        for tableau in ("IMPORT_DEMUXERS", "IMPORT_DECODEURS"):
+            boucle = validation[validation.index(f'"${{{tableau}[@]}}"'):]
+            assert "return 1" in boucle[:boucle.index("done")]
+
+
+def test_un_echantillon_d_import_par_extension_acceptee():
+    """Toute extension proposée à l'utilisateur est réellement convertie par les tests."""
+    from debrief_meet.core.import_audio import EXTENSIONS
+
+    assert {Path(n).suffix.lstrip(".") for n in ECHANTILLONS_IMPORT} == set(EXTENSIONS)
 
 
 @pytest.mark.skipif(not IS_MACOS, reason="PortAudio recompilé : macOS uniquement")

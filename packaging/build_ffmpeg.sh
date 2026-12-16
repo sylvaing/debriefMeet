@@ -6,9 +6,10 @@
 # les prébuilds courants (evermeet, John Van Sickle…) sont quasi tous
 # --enable-gpl (x264/x265…) et le binaire Homebrew embarque des dylibs
 # /opt/homebrew non portables sur une machine cible sans brew (Bastien/Alix).
-# Le code de l'app n'utilise que : encodage PCM→Opus (core/fichiers.py) et
-# décodage Opus/PCM/WAV→PCM (core/audio.py) — entièrement dans le périmètre LGPL
-# (--disable-gpl --disable-nonfree, libopus = BSD).
+# Le code de l'app n'utilise que : encodage PCM→Opus (core/fichiers.py), décodage
+# Opus/PCM/WAV→PCM (core/audio.py) et conversion d'un fichier importé (M4A, MP3,
+# FLAC, WebM… → Opus, core/import_audio.py, #23) — entièrement dans le périmètre LGPL
+# (--disable-gpl --disable-nonfree, libopus = BSD, décodeurs natifs à ffmpeg).
 #
 # Idempotent : si packaging/vendor/ffmpeg existe déjà et passe la validation,
 # ne recompile pas. Usage : bash packaging/build_ffmpeg.sh [--force]
@@ -35,6 +36,20 @@ OPUS_SHA256="6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1"
 echo() { command echo "$@"; }
 info() { echo "==> $*"; }
 err()  { echo "✗ $*" >&2; exit 1; }
+
+# ── Import d'un fichier audio (#23) ─────────────────────────────────────────────
+# Une seule liste par famille : elle sert au `configure` ET à `valider_binaire`, donc un
+# format ajouté ici est à la fois compilé et exigé. Formats acceptés par l'app :
+# `core/import_audio.py::EXTENSIONS` — `tests/test_build.py` convertit réellement un
+# échantillon de chacun avec le binaire produit.
+#   mov      m4a, mp4, mov, 3gp        (aac, alac, amrnb, amrwb)
+#   matroska webm, mkv                 (opus, vorbis)
+IMPORT_DEMUXERS=(mov mp3 aac flac matroska)
+IMPORT_DECODEURS=(aac alac amrnb amrwb mp3float flac vorbis pcm_s24le pcm_s32le pcm_u8)
+# Les parsers n'apparaissent dans aucune liste de `ffmpeg` : `valider_binaire` ne peut pas
+# les exiger, la conversion réelle de test_build.py est leur seul contrôle.
+IMPORT_PARSERS=(aac mpegaudio flac opus vorbis)
+joindre() { local IFS=,; command echo "$*"; }
 
 # ── Validation du binaire (réutilisée en sortie normale et pour le check idempotent) ─
 valider_binaire() {
@@ -71,6 +86,24 @@ valider_binaire() {
         echo "✗ muxer segment absent du binaire (repli découpage Mistral cassé)" >&2
         return 1
     fi
+    # Import d'un fichier audio : sans eux, M4A/MP3/FLAC sont refusés (code 183,
+    # « Invalid data found when processing input ») DANS L'APP LIVRÉE seulement, jamais
+    # en dev (mesuré le 2026-12-16). Même raison que ci-dessus pour `return 1`.
+    # Un demuxer peut porter plusieurs noms (« mov,mp4,m4a,3gp,3g2,mj2 »).
+    dispo="$("$bin" -hide_banner -demuxers 2>/dev/null | awk '{print $2}' | tr ',' '\n')"
+    for demuxer in "${IMPORT_DEMUXERS[@]}"; do
+        if ! grep -qx "$demuxer" <<< "$dispo"; then
+            echo "✗ demuxer $demuxer absent du binaire (import de fichiers audio cassé)" >&2
+            return 1
+        fi
+    done
+    dispo="$("$bin" -hide_banner -decoders 2>/dev/null | awk '{print $2}')"
+    for decodeur in "${IMPORT_DECODEURS[@]}"; do
+        if ! grep -qx "$decodeur" <<< "$dispo"; then
+            echo "✗ décodeur $decodeur absent du binaire (import de fichiers audio cassé)" >&2
+            return 1
+        fi
+    done
     "$bin" -version 2>/dev/null | grep -q -- "--enable-gpl" \
         && err "le binaire est compilé --enable-gpl (inattendu, licence non conforme)."
     return 0
@@ -150,9 +183,10 @@ info "compilation de ffmpeg ${FFMPEG_VERSION} (LGPL minimal, libopus statique)�
         --disable-network --disable-avdevice \
         --disable-autodetect \
         --enable-protocol=file,pipe \
-        --enable-demuxer=pcm_f32le,pcm_s16le,ogg,wav \
+        --enable-demuxer="pcm_f32le,pcm_s16le,ogg,wav,$(joindre "${IMPORT_DEMUXERS[@]}")" \
         --enable-muxer=opus,ogg,wav,pcm_s16le,segment \
-        --enable-decoder=pcm_f32le,pcm_s16le,opus,libopus \
+        --enable-decoder="pcm_f32le,pcm_s16le,opus,libopus,$(joindre "${IMPORT_DECODEURS[@]}")" \
+        --enable-parser="$(joindre "${IMPORT_PARSERS[@]}")" \
         --enable-encoder=pcm_s16le,libopus \
         --enable-filter=aresample,aformat,anull,aselect,asetpts \
         --enable-libopus \

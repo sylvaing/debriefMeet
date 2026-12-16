@@ -249,6 +249,13 @@ pas brew).
    ressemble en rien à « composant absent ». Deux occurrences en trois semaines : la
    règle ci-dessus n'est pas théorique, et la liste `--enable-*` est le premier endroit
    à rouvrir dès qu'une invocation de ffmpeg est ajoutée au code.
+   **Import d'un fichier audio (#23, 2026-12-16)** : même piège, vu cette fois **avant**
+   la livraison — M4A, MP3 et FLAC sortaient en **183** (« Invalid data found when
+   processing input ») sur le binaire embarqué. Composants ajoutés dans les tableaux
+   `IMPORT_DEMUXERS`/`IMPORT_DECODEURS`/`IMPORT_PARSERS` du script, lus à la fois par le
+   `configure` et par `valider_binaire` ; les formats acceptés par l'app sont
+   `core/import_audio.py::EXTENSIONS`, et `tests/test_build.py` en convertit un
+   échantillon chacun avec le binaire livré.
    Validation obligatoire du binaire produit :
    - `otool -L ffmpeg` → uniquement `/usr/lib` + frameworks système (pas de
      `/opt/homebrew`) ;
