@@ -535,3 +535,76 @@ def test_annuler_ne_rien_ecrire(qapp, tmp_path, contexte_cr):
     assert dlg.result() == dlg.DialogCode.Rejected
     assert dlg.association_ignoree is False
     assert association.lire(md) is None
+
+
+# ── Débordement horizontal : rien ne sort de la carte ──────────────────────────
+
+NOM_LONG = "CHARPENTIER-DESCHAMPS Maximilien DIRECTION/OPERATIONS"
+
+
+def _feuille_large(qapp, tmp_path, titre, invites):
+    from debrief_meet.ui.theme import charger_theme
+
+    style = qapp.styleSheet()
+    charger_theme(qapp)                    # tailles réelles des cases et des polices
+    hote = QWidget()
+    hote.resize(1100, 800)
+    hote.show()
+    evt = _evt("e", titre, DEBUT_ENR, invites=invites,
+               organisateur={"nom": NOM_LONG, "email": "o@example.com", "part_status": None})
+    dlg = DialogAssociationBluemind(_md(tmp_path), _store(tmp_path, [evt]), hote)
+    dlg.show()
+    for _ in range(3):
+        qapp.processEvents()
+    return hote, dlg, lambda: (hote.close(), qapp.setStyleSheet(style))
+
+
+@pytest.mark.parametrize("titre", ["Comité de pilotage trimestriel " * 5, "X" * 200])
+def test_textes_longs_ne_sortent_pas_de_la_carte(qapp, tmp_path, titre):
+    invites = [{"nom": f"{NOM_LONG} {i}", "email": f"i{i}@example.com", "part_status": s}
+               for i, s in enumerate(["Accepted", "Declined", "Tentative", "NeedsAction"])]
+    _hote, dlg, fermer = _feuille_large(qapp, tmp_path, titre, invites)
+    try:
+        largeur = dlg._page_liste.viewport().width()
+        assert dlg._contenu_liste.width() == largeur
+        for w in dlg._contenu_liste.findChildren(QWidget):
+            if w.isVisibleTo(dlg._contenu_liste):
+                droite = w.mapTo(dlg._contenu_liste, QPoint(w.width(), 0)).x()
+                assert droite <= largeur, (type(w).__name__, droite, largeur)
+        for check, p in dlg._checks_invites:
+            assert check.texte_affiche().endswith("…")
+            assert check.text() == p["nom"] and p["nom"] in check.toolTip()
+        # L'icône de statut ne recouvre pas la case voisine.
+        for check, _ in dlg._checks_invites:
+            icone = check.parentWidget().findChild(ba.IconeStatut)
+            assert icone.x() >= check.geometry().right()
+    finally:
+        fermer()
+
+
+def test_nom_court_affiche_en_entier(qapp, tmp_path):
+    _hote, dlg, fermer = _feuille_large(
+        qapp, tmp_path, "R&D", [{"nom": "Dario R&D", "email": "d@example.com",
+                                 "part_status": "Accepted"}])
+    try:
+        assert dlg._checks_invites[1][0].texte_affiche() == "Dario R&D"
+        assert dlg.check_renommer.texte_affiche() == "Renommer la réunion « R&D »"
+    finally:
+        fermer()
+
+
+def test_icones_de_statut_et_legende_des_seuls_statuts_presents(qapp, tmp_path):
+    dlg, _ = _feuille(tmp_path, [EVT_DEMO()])
+    dlg.demarrer()
+    icones = [c.parentWidget().findChild(ba.IconeStatut).statut for c, _ in dlg._checks_invites]
+    assert icones == ["organisateur", "accepté", "refusé"]
+    legende = dlg.findChild(QWidget, "legendeStatuts")
+    assert [l.text() for l in legende.findChildren(QLabel)] == icones
+
+
+def test_chaque_statut_a_une_icone_distincte(qapp):
+    from debrief_meet.core.bluemind.sync import _STATUTS_PART
+
+    assert set(_STATUTS_PART.values()) | {"organisateur"} == set(ba.STATUTS_LEGENDE)
+    rendus = [ba.IconeStatut(s).grab().toImage() for s in ba.STATUTS_LEGENDE]
+    assert all(a != b for i, a in enumerate(rendus) for b in rendus[i + 1:])

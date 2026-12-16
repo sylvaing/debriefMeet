@@ -25,11 +25,12 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
+from math import cos, pi, sin
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -41,6 +42,8 @@ from PySide6.QtWidgets import (
     QRadioButton,
     QSizePolicy,
     QStackedWidget,
+    QStyle,
+    QStyleOptionButton,
     QVBoxLayout,
     QWidget,
 )
@@ -57,7 +60,7 @@ from debrief_meet.core.fichiers import (
     titre_reunion,
 )
 from debrief_meet.ui.dates_fr import jour_long
-from debrief_meet.ui.dialogues import CarteFlottante, _ZoneDefilante
+from debrief_meet.ui.dialogues import CarteFlottante, _ZoneDefilante, rendre_cesurable
 from debrief_meet.ui.theme import C, SANS
 
 if TYPE_CHECKING:
@@ -171,6 +174,114 @@ class _Roue(QWidget):
         p.drawArc(rect, (90 - self._angle) * 16, -90 * 16)
 
 
+class CaseElidee(QCheckBox):
+    """Case à cocher dont le libellé se raccourcit (« … ») au lieu d'imposer sa largeur.
+
+    Un `QCheckBox` ne sait ni couper ni renvoyer son texte à la ligne : sa largeur
+    minimale est celle du libellé entier. Deux noms longs côte à côte élargissaient donc
+    tout le contenu défilant au-delà de la carte, qui rognait le surplus. `text()` rend
+    toujours le libellé complet ; seul l'affichage est raccourci."""
+
+    def __init__(self, texte: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._texte = ""
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self.setText(texte)
+
+    def text(self) -> str:
+        return self._texte
+
+    def setText(self, texte: str) -> None:  # noqa: N802 — override Qt
+        self._texte = texte
+        self._elider()
+        self.updateGeometry()
+
+    def texte_affiche(self) -> str:
+        return super().text().replace("&&", "&")
+
+    def _debut_texte(self) -> int:
+        """Abscisse du libellé (indicateur + espacement, d'après le style réel)."""
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        return self.style().subElementRect(
+            QStyle.SubElement.SE_CheckBoxContents, option, self).left()
+
+    def _elider(self) -> None:
+        visible = self.fontMetrics().elidedText(
+            self._texte, Qt.TextElideMode.ElideRight, self.width() - self._debut_texte())
+        # « & » doublé : sinon Qt en fait un raccourci clavier (« R&D » → « RD »).
+        visible = visible.replace("&", "&&")
+        if visible != super().text():
+            super().setText(visible)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 — override Qt
+        super().resizeEvent(event)
+        self._elider()
+
+    def sizeHint(self) -> QSize:  # noqa: N802 — override Qt
+        self.ensurePolished()
+        largeur = self._debut_texte() + self.fontMetrics().horizontalAdvance(self._texte) + 2
+        return QSize(largeur, super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 — override Qt
+        return QSize(self._debut_texte() + 24, super().sizeHint().height())
+
+
+#: Statuts dans l'ordre de la légende (libellés de `libelle_part_status`).
+STATUTS_LEGENDE = ("organisateur", "accepté", "provisoire", "refusé", "sans réponse")
+
+
+class IconeStatut(QWidget):
+    """Statut d'un participant en 14 px : le libellé, écrit à côté de chaque nom, ne
+    laissait pas la place à deux colonnes. Les **formes** diffèrent, pas seulement les
+    teintes (lisible sans percevoir les couleurs) ; le libellé est dans l'infobulle et
+    dans la légende sous la liste."""
+
+    TAILLE = 14
+
+    def __init__(self, statut: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.statut = statut
+        self.setFixedSize(self.TAILLE, self.TAILLE)
+        self.setToolTip(statut)
+        self.setAccessibleName(statut)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 — override Qt
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.statut == "organisateur":
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(C.ACCENT))
+            centre = QPointF(7, 7.4)
+            p.drawPolygon(QPolygonF([
+                centre + QPointF(r * sin(i * pi / 5), -r * cos(i * pi / 5))
+                for i in range(10) for r in ((6.8 if i % 2 == 0 else 3.0),)]))
+            return
+        rond = QRectF(1, 1, 12, 12)
+        if self.statut == "sans réponse":
+            p.setPen(QPen(QColor(C.INK350), 1.4))
+            p.drawEllipse(rond)
+            return
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor({"accepté": C.SUCCESS_INK, "refusé": C.DANGER}.get(
+            self.statut, C.JOB_INK)))
+        p.drawEllipse(rond)
+        trait = QPen(QColor(C.SURFACE), 1.6)
+        trait.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(trait)
+        if self.statut == "accepté":
+            p.drawPolyline(QPolygonF([QPointF(4.4, 7.2), QPointF(6.2, 9), QPointF(9.7, 5.3)]))
+        elif self.statut == "refusé":
+            p.drawLine(QPointF(5, 5), QPointF(9, 9))
+            p.drawLine(QPointF(9, 5), QPointF(5, 9))
+        else:                               # provisoire
+            police = QFont(SANS)
+            police.setPixelSize(11)
+            police.setWeight(QFont.Weight.Bold)
+            p.setFont(police)
+            p.drawText(rond, Qt.AlignmentFlag.AlignCenter, "?")
+
+
 class LigneEvenement(QFrame):
     """Un événement de la liste : radio + titre + « 14:00 – 15:00 · 6 invités », et la
     pastille « chevauche l'enregistrement ». Toute la ligne est cliquable."""
@@ -199,7 +310,7 @@ class LigneEvenement(QFrame):
         lay.addWidget(self.radio, 0, Qt.AlignmentFlag.AlignTop)
         textes = QVBoxLayout()
         textes.setSpacing(2)
-        titre = QLabel(evt.titre or "(sans titre)", self)
+        titre = QLabel(rendre_cesurable(evt.titre or "(sans titre)"), self)
         titre.setWordWrap(True)
         titre.setStyleSheet(f"color: {C.INK900}; font-size: 14px; font-weight: 600;"
                             " background: transparent;")
@@ -270,7 +381,7 @@ class DialogAssociationBluemind(CarteFlottante):
         synchro: "SynchroCalendrier | None" = None, contexte_cr: bool = False,
         timeout_ms: int = TIMEOUT_SYNC_MS,
     ) -> None:
-        super().__init__(parent, largeur_carte=560, en_haut=True)
+        super().__init__(parent, largeur_carte=600, en_haut=True)
         self._chemin_md = chemin_md
         self._store = store
         self._synchro = synchro
@@ -370,6 +481,9 @@ class DialogAssociationBluemind(CarteFlottante):
 
         # Page liste : contenu défilant (seul le corps défile, docs/50 §3.1).
         self._contenu_liste = QWidget()
+        # Plancher explicite : sans lui, la zone défilante retient le minimum du contenu
+        # et l'élargit au-delà de la carte, qui rogne (barre horizontale désactivée).
+        self._contenu_liste.setMinimumWidth(1)
         self._lay_liste = QVBoxLayout(self._contenu_liste)
         self._lay_liste.setContentsMargins(0, 0, 0, 0)
         self._lay_liste.setSpacing(0)
@@ -620,7 +734,7 @@ class DialogAssociationBluemind(CarteFlottante):
         bloc_renommer = QWidget()
         lay_r = QVBoxLayout(bloc_renommer)
         lay_r.setContentsMargins(24, 4, 24, 12)
-        self.check_renommer = QCheckBox(bloc_renommer)
+        self.check_renommer = CaseElidee(parent=bloc_renommer)
         # Un titre saisi à la main n'est pas écrasé par défaut (comportement historique).
         self.check_renommer.setChecked(titre_reunion(self._chemin_md) is None)
         lay_r.addWidget(self.check_renommer)
@@ -663,6 +777,7 @@ class DialogAssociationBluemind(CarteFlottante):
     def _choisir(self, evt: Evenement) -> None:
         self._evenement_choisi = evt
         self.check_renommer.setText(f"Renommer la réunion « {evt.titre} »")
+        self.check_renommer.setToolTip(evt.titre)
         self._bloc_renommer.show()
         self._bloc_participants.show()
         self._remplir_participants(evt)
@@ -706,29 +821,50 @@ class DialogAssociationBluemind(CarteFlottante):
         grille.setColumnStretch(0, 1)
         grille.setColumnStretch(1, 1)
         self._checks_invites = []
+        statuts: set[str] = set()
         personnes = personnes_de(evt)
         tout_cocher = pre_cocher(personnes)
         for i, p in enumerate(personnes):
             role = "organisateur" if p["organisateur"] else libelle_part_status(p.get("part_status"))
             nom = p.get("nom") or p.get("email", "")
             cellule = QWidget(grille_w)
+            # Largeur ignorée : deux colonnes strictement égales, quels que soient les noms.
+            cellule.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             lc = QHBoxLayout(cellule)
             lc.setContentsMargins(0, 0, 0, 0)
             lc.setSpacing(8)
-            check = QCheckBox(nom, cellule)
+            check = CaseElidee(nom, cellule)
+            check.setAccessibleName(f"{nom}, {role}")
             check.setToolTip(f"{nom} <{p.get('email', '')}> — {role}")
             check.setChecked(_coche_par_defaut(p, tout_cocher))
             check.toggled.connect(self._maj_compteur)
             lc.addWidget(check)
-            lab_role = QLabel(role, cellule)
-            lab_role.setStyleSheet(f"color: {C.INK600}; font-size: 12px;")
-            lc.addWidget(lab_role)
+            lc.addWidget(IconeStatut(role, cellule))
             lc.addStretch(1)
             grille.addWidget(cellule, i // 2, i % 2)
             self._checks_invites.append((check, p))
+            statuts.add(role)
         lay.addWidget(grille_w)
+        if statuts:
+            lay.addWidget(self._legende(statuts))
         self._maj_compteur()
         self._reajuster()
+
+    def _legende(self, statuts: set[str]) -> QWidget:
+        """Sens des icônes, limité aux statuts présents dans la liste."""
+        legende = QWidget(self._bloc_participants)
+        legende.setObjectName("legendeStatuts")
+        lay = QHBoxLayout(legende)
+        lay.setContentsMargins(0, 4, 0, 0)
+        lay.setSpacing(5)
+        for statut in (s for s in STATUTS_LEGENDE if s in statuts):
+            lay.addWidget(IconeStatut(statut, legende))
+            texte = QLabel(statut, legende)
+            texte.setStyleSheet(f"color: {C.INK600}; font-size: 12px;")
+            lay.addWidget(texte)
+            lay.addSpacing(9)
+        lay.addStretch(1)
+        return legende
 
     # ── Compteur + bascule « tout cocher / tout décocher » (docs/50) ────────────
 
