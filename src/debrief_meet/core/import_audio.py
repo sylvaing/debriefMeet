@@ -196,6 +196,7 @@ def importer(source: Path, dossier: Path, debut: datetime, titre: str = "", *,
     source, dossier = Path(source).absolute(), Path(dossier)
     annulation = annulation or Annulation()
     depart = time.monotonic()
+    taille = source.stat().st_size      # avant : la source peut disparaître ensuite
     with tempfile.TemporaryDirectory(prefix="debriefmeet_import_") as tmp:
         converti = Path(tmp) / "import.opus"
         duree = convertir(source, converti, annulation=annulation,
@@ -221,6 +222,6 @@ def importer(source: Path, dossier: Path, debut: datetime, titre: str = "", *,
                                exc.strerror)
             raise
     logger.info("Import audio réussi : %s, %.1f Mo, %s (%.0f s) converties en %.1f s — réunion %s",
-                _extension(source), source.stat().st_size / 1e6, formater_duree(round(duree)),
+                _extension(source), taille / 1e6, formater_duree(round(duree)),
                 duree, temps_conversion, identite_reunion(md))
     return md

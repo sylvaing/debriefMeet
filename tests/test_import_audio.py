@@ -164,6 +164,24 @@ def test_echec_d_ecriture_supprime_le_dossier(vrai_ffmpeg, reunions, monkeypatch
     assert _sans_trace(reunions)
 
 
+def test_source_disparue_apres_la_creation_n_annonce_pas_d_echec(
+        vrai_ffmpeg, reunions, tmp_path, monkeypatch):
+    """Clé USB retirée juste après la création : la réunion existe, dire le contraire
+    laisserait un doublon au second essai."""
+    source = tmp_path / "source.wav"
+    source.write_bytes((ECHANTILLONS / "sinus.m4a").read_bytes())
+    creer = import_audio.EcrivainReunion.creer_placeholder_import
+
+    def _creer_puis_retirer(self, *args):
+        creer(self, *args)
+        source.unlink()
+
+    monkeypatch.setattr(import_audio.EcrivainReunion, "creer_placeholder_import",
+                        _creer_puis_retirer)
+    md = import_audio.importer(source, reunions, DEBUT, "Point")
+    assert lister_reunions(reunions) == [md]
+
+
 def test_fichier_abime_message_et_rien_de_cree(vrai_ffmpeg, reunions, tmp_path, temporaires):
     source = tmp_path / "abime.m4a"
     source.write_bytes(b"pas un fichier audio" * 50)
