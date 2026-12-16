@@ -197,7 +197,6 @@ class SectionBlueMind:
         self._thread_test_bm.started.connect(self._testeur_bm.executer)
         self._testeur_bm.reussi.connect(self._thread_test_bm.quit)
         self._testeur_bm.echec.connect(self._thread_test_bm.quit)
-        self._thread_test_bm.finished.connect(self._testeur_bm.deleteLater)
         self._testeur_bm.reussi.connect(self._sur_test_bluemind_reussi)
         self._testeur_bm.echec.connect(self._sur_test_bluemind_echec)
         self._thread_test_bm.start()

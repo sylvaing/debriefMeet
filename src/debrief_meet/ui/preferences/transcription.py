@@ -385,19 +385,20 @@ class SectionTranscription:
         self._thread_modele.started.connect(self._chargeur.executer)
         self._chargeur.fini.connect(self._thread_modele.quit)
         self._chargeur.echec.connect(self._thread_modele.quit)
-        self._thread_modele.finished.connect(self._chargeur.deleteLater)
         self._chargeur.fini.connect(self._sur_modele_charge)
         self._chargeur.echec.connect(self._sur_modele_echec)
         self._thread_modele.start()
         self._dlg_modele.show()
 
-    def _sur_modele_charge(self) -> None:
+    def _fermer_dialogue_modele(self) -> None:
         if self._dlg_modele is not None:
             self._dlg_modele.close()
 
+    def _sur_modele_charge(self) -> None:
+        self._fermer_dialogue_modele()
+
     def _sur_modele_echec(self, message: str) -> None:
-        if self._dlg_modele is not None:
-            self._dlg_modele.close()
+        self._fermer_dialogue_modele()
         dialogues.avertir(
             self, titre="Modèle",
             description=f"Le changement de modèle a échoué :\n{message}\n\n"

@@ -113,7 +113,6 @@ class CorpsAssistantDiarization(CorpsAssistant):
         self._thread.started.connect(self._worker.executer)
         self._worker.fini.connect(self._thread.quit)
         self._worker.echec.connect(self._thread.quit)
-        self._thread.finished.connect(self._worker.deleteLater)
         # Slots de `self` (thread principal) → GUI jamais touchée depuis le worker.
         self._worker.fini.connect(self._test_reussi)
         self._worker.echec.connect(self._test_echoue)

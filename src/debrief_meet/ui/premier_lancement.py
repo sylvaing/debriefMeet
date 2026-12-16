@@ -95,6 +95,7 @@ class PremierLancement(CarteFlottante):
         self._fermee = False
         self._thread: QThread | None = None
         self._testeur = None
+        self._cle_en_test = ""
         self.assistant: CorpsAssistant | None = None
         self.corps.setContentsMargins(*_MARGES_ACCUEIL)
         self.corps.setSpacing(0)
@@ -292,13 +293,18 @@ class PremierLancement(CarteFlottante):
         self._thread.started.connect(self._testeur.executer)
         self._testeur.reussi.connect(self._thread.quit)
         self._testeur.echec.connect(self._thread.quit)
-        self._thread.finished.connect(self._testeur.deleteLater)
-        self._testeur.reussi.connect(lambda _m, c=cle: self._sur_cle_ok(c))
+        # Une méthode, pas une lambda : sans QObject destinataire, la lambda s'exécutait
+        # dans le thread du testeur (carte fermée et config écrite hors du thread principal).
+        self._cle_en_test = cle
+        self._testeur.reussi.connect(self._sur_cle_acceptee)
         self._testeur.echec.connect(self._sur_cle_ko)
         self._thread.start()
         self._maj_commencer()
 
     @Slot(str)
+    def _sur_cle_acceptee(self, _message: str) -> None:
+        self._sur_cle_ok(self._cle_en_test)
+
     def _sur_cle_ok(self, cle: str) -> None:
         if self._fermee:
             return

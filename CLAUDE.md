@@ -141,9 +141,12 @@ Pièges :
 5. Moteur local partagé avec la transcription en direct, au premier arrivé
    (`OrchestrateurReunion.moteur_pris` / `definir_moteur_demande`) : la dernière tranche
    l'occupe encore **après** l'arrêt de l'enregistrement.
-6. **Jamais `thread.finished.connect(worker.deleteLater)`** sur un worker de traitement ou
-   de tranche : détruit dans son thread pendant que l'UI se redessine, il fige l'app (GIL
-   contre verrou interne de Qt, pile relevée le 2026-12-16 dans `core/reunion.py`).
+6. **Jamais `thread.finished.connect(worker.deleteLater)`**, nulle part : détruit dans son
+   thread pendant que l'UI se redessine, le worker fige l'app (GIL contre verrou interne de
+   Qt, pile relevée le 2026-12-16 dans `core/reunion.py`). Garder la référence
+   (`proteger_thread`) ; `test_destruction_workers.py` refuse le motif dans `src/`.
+7. **Jamais de lambda sur le signal d'un worker déplacé dans un QThread** : sans QObject
+   destinataire, elle s'exécute dans le thread du worker. Brancher une méthode de la vue.
 
 ## Commandes essentielles
 

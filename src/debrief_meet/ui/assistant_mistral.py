@@ -57,6 +57,7 @@ class CorpsAssistantMistral(CorpsAssistant):
         self._config = config
         self._thread: QThread | None = None
         self._testeur: TesteurConnexionMistral | None = None
+        self._cle_en_test = ""
         cle_existante = config.get("mistral_cle_api")
         if cle_existante:
             self.champ("cle").setText(cle_existante)
@@ -73,7 +74,7 @@ class CorpsAssistantMistral(CorpsAssistant):
         return None if valeurs["cle"] else "Collez la clé API créée à l'étape 2."
 
     def _tester(self, valeurs: dict[str, str]) -> None:
-        cle = valeurs["cle"]
+        cle = self._cle_en_test = valeurs["cle"]
         self._thread = QThread()
         self._testeur = TesteurConnexionMistral(self._config.get("mistral_base_url"), cle)
         proteger_thread(self._thread, self._testeur)
@@ -81,12 +82,16 @@ class CorpsAssistantMistral(CorpsAssistant):
         self._thread.started.connect(self._testeur.executer)
         self._testeur.reussi.connect(self._thread.quit)
         self._testeur.echec.connect(self._thread.quit)
-        self._thread.finished.connect(self._testeur.deleteLater)
-        self._testeur.reussi.connect(lambda _msg, c=cle: self._sur_succes(c))
+        # Une méthode, pas une lambda : sans QObject destinataire, la lambda s'exécutait
+        # dans le thread du testeur (widgets et config touchés hors du thread principal).
+        self._testeur.reussi.connect(self._sur_cle_acceptee)
         self._testeur.echec.connect(self._sur_echec)
         self._thread.start()
 
     @Slot(str)
+    def _sur_cle_acceptee(self, _message: str) -> None:
+        self._sur_succes(self._cle_en_test)
+
     def _sur_succes(self, cle: str) -> None:
         if self.abandonne():
             return              # assistant fermé pendant le test : rien n'est enregistré

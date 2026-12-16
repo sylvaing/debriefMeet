@@ -113,7 +113,6 @@ class CorpsAssistantBlueMind(CorpsAssistant):
         self._thread.started.connect(self._testeur.executer)
         self._testeur.reussi.connect(self._thread.quit)
         self._testeur.echec.connect(self._thread.quit)
-        self._thread.finished.connect(self._testeur.deleteLater)
         self._testeur.reussi.connect(self._sur_succes)
         self._testeur.echec.connect(self._sur_echec)
         self._thread.start()

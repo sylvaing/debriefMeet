@@ -171,7 +171,6 @@ class CompteMistral(QWidget):
         self._thread_test.started.connect(self._testeur.executer)
         self._testeur.reussi.connect(self._thread_test.quit)
         self._testeur.echec.connect(self._thread_test.quit)
-        self._thread_test.finished.connect(self._testeur.deleteLater)
         self._testeur.reussi.connect(self._sur_test_reussi)
         self._testeur.echec.connect(self._sur_test_echec)
         self._thread_test.start()

@@ -68,14 +68,26 @@ def arreter_thread(
 def proteger_thread(thread: QThread, *garder: object) -> None:
     """Enregistre (thread, worker…) dans un registre module tant que le thread
     tourne — pour les QThread SANS parent Qt : le registre remplace le parent
-    comme garantie de survie des wrappers Python. Auto-retiré sur `finished`."""
+    comme garantie de survie des wrappers Python. Auto-retiré sur `finished`.
+
+    À appeler depuis le thread principal. Le worker est alors détruit là aussi, une fois
+    le thread réellement fini : ne JAMAIS ajouter `thread.finished.connect(
+    worker.deleteLater)`, qui le détruit dans le thread mourant — il y attend le GIL en
+    tenant un verrou interne de Qt, et l'app se fige si l'UI attend ce verrou (mesuré le
+    2026-12-16, cf. `core/reunion.py`)."""
     entree = (thread, garder)
     _threads_vivants.append(entree)
-    thread.finished.connect(lambda: _retirer(entree))
+    # La lambda ne capture qu'un identifiant : elle vit aussi longtemps que `thread`, donc
+    # capturer l'entrée formait un cycle à travers Qt, que le GC ne voit pas — plus rien
+    # n'était libéré. `thread` (thread principal) en est le contexte : elle s'y exécute.
+    cle = id(entree)
+    thread.finished.connect(lambda: _retirer(cle))
 
 
-def _retirer(entree: tuple) -> None:
-    try:
-        _threads_vivants.remove(entree)
-    except ValueError:
-        pass
+def _retirer(cle: int) -> None:
+    for i, entree in enumerate(_threads_vivants):
+        if id(entree) == cle:
+            # `finished` précède de peu la fin réelle du thread.
+            entree[0].wait()
+            del _threads_vivants[i]
+            return
